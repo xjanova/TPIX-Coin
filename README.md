@@ -164,8 +164,8 @@ Polygon Labs has stopped developing Polygon Edge. Its [repository](https://githu
 We chose to keep building on it anyway, for three reasons:
 
 1. **It already works for what we need.** IBFT 2.0 gives immediate finality, the EVM runs standard Solidity and the client is mature. Switching to another client means a re-genesis and a migration of every balance and contract. That carries more risk than maintaining code we already know well.
-2. **A frozen codebase is a fixed target.** No upstream changes arrive that we have not reviewed. Every line we run is a line we can read, test and patch, which is the plan in Phase 1 below: our own fork with back-ported security patches.
-3. **Maintenance no longer needs a large team.** TPIX is run by a small team. Most of the security work is done in **CluadeX**, our AI development workspace, using **Claude Mythos**, the Anthropic model that is only released to organisations Anthropic has verified. Each review covers the contract code, CI, server configuration and live chain state together. People choose what gets changed, approve every deployment and stay accountable for the result.
+2. **A frozen codebase is a fixed target.** No upstream changes arrive that we have not reviewed. Every line we run is a line we can read, test and patch, which is the plan in Phase 1 above: our own fork with back-ported security patches.
+3. **Maintenance no longer needs a large team.** TPIX is run by a small team. Most of the security work is done in **CluadeX**, our AI development workspace, using Anthropic's **Claude Mythos** model. Each review covers the contract code, CI, server configuration and live chain state together. People choose what gets changed, approve every deployment and stay accountable for the result.
 
 **What that work has found so far.** These are our own records, not marketing figures:
 
