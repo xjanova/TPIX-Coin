@@ -129,7 +129,7 @@ IBFT tolerates `f` faulty validators out of `n = 3f + 1` (4 → 1, 7 → 2, 10 �
 | Bot wallet keys isolated | ✅ Done | Separate signing service; the web app never holds them |
 | RPC rate limiting | ✅ Done | Protects a zero-gas chain from spam |
 | Disclosure policy | ✅ Done | [SECURITY.md](SECURITY.md) — critical reports answered within 12 h |
-| Internal security reviews | ✅ Done | e.g. [Aug 2026 review](docs/SECURITY-AUDIT-2026-08-05.md); further reviews in Oct and Nov 2026 |
+| Internal security reviews | ✅ Done | 3 AI-assisted reviews (Aug, Oct, Nov 2026), 40 findings in total — see [Why we still build on Polygon Edge](#why-we-still-build-on-polygon-edge) |
 | Validators on separate machines and providers | 🔄 In progress | Today all 4 validators are operated by the TPIX team |
 | Contract admin → multisig + timelock | 🔄 In progress | Bridge, `USDT_TPIX` and `NodeRegistryV2` admin is a team wallet today (visible on chain) |
 | Two-source bridge deposit checks + auto-pause | 🔄 In progress | For every bridge (USDT and wTPIX) |
@@ -156,6 +156,26 @@ Each phase starts when its conditions are met — funding and partners — not o
 | Admin of key contracts | Team wallet | Multi-org multisig + timelock | DAO + timelock |
 | External audits | None yet | Bridge + tokens | Every major upgrade |
 | Bridge reserves | Checked internally | Public proof of reserves | Verifiable in real time |
+
+### Why we still build on Polygon Edge
+
+Polygon Labs has stopped developing Polygon Edge. Its [repository](https://github.com/0xPolygon/polygon-edge) is archived: the last release was v1.3.2 in January 2024, and nothing has been pushed since August 2024. TPIX Chain runs v0.9. We know what that means. Nobody upstream will send us security patches, so we have to find and fix the problems ourselves.
+
+We chose to keep building on it anyway, for three reasons:
+
+1. **It already works for what we need.** IBFT 2.0 gives immediate finality, the EVM runs standard Solidity and the client is mature. Switching to another client means a re-genesis and a migration of every balance and contract. That carries more risk than maintaining code we already know well.
+2. **A frozen codebase is a fixed target.** No upstream changes arrive that we have not reviewed. Every line we run is a line we can read, test and patch, which is the plan in Phase 1 below: our own fork with back-ported security patches.
+3. **Maintenance no longer needs a large team.** TPIX is run by a small team. Most of the security work is done in **CluadeX**, our AI development workspace, using **Claude Mythos**, the Anthropic model that is only released to organisations Anthropic has verified. Each review covers the contract code, CI, server configuration and live chain state together. People choose what gets changed, approve every deployment and stay accountable for the result.
+
+**What that work has found so far.** These are our own records, not marketing figures:
+
+| Review | Scope | Findings | Outcome |
+|---|---|---|---|
+| Aug 2026 ([report](docs/SECURITY-AUDIT-2026-08-05.md)) | Contracts, genesis, RPC gateway, node config | 18 (8 critical) | 11 fixed during the review, with new tests; the rest need a host, Cloudflare or business decision |
+| Oct 2026 | Zero-gas spam cost, backups, masternode rewards, admin keys, the upstream client | 9 | Rechecked 21 Nov: 2 closed, 3 partly closed, 2 open, 2 not yet rechecked. The admin gRPC port was taken off the network on 26 Oct and off-site encrypted backups started on 27 Oct, with a test restore |
+| Nov 2026 | Keys and entry points: hosts, CI, admin panel, bridge checks, app updates | 13 (2 critical) | Fixes so far: the app signing key was rotated, admin 2FA was made mandatory and new payout addresses now wait 24 h. The rest is tracked in the status table above |
+
+The Oct and Nov reports are not published in full, because some of their findings are still open. We will publish each one once its open findings are fixed. An internal review, even an AI-assisted one, **is not an external audit**. That is why the external audit and the bug bounty above are still listed as planned.
 
 Full chapter: **[Whitepaper §18 — Security &amp; Trust](https://tpix.online/whitepaper#security)**. Found a vulnerability? Email **security@tpix.online** — please do not open a public issue.
 
