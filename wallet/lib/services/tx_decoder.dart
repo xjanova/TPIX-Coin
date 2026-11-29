@@ -5,7 +5,8 @@
 ///   approve แบบไม่จำกัดให้กระเป๋ามิจฉาชีพจึงหน้าตาเหมือน "ส่ง 0 BNB" — ผู้ใช้ไม่มีทางรู้ว่ากำลัง
 ///   ยกสิทธิ์ถอนเหรียญทั้งหมดให้คนอื่น
 ///
-/// อ่านเฉพาะฟังก์ชันที่รู้จัก: ERC-20 (transfer / transferFrom / approve / increaseAllowance),
+/// อ่านเฉพาะฟังก์ชันที่รู้จัก: ERC-20 (transfer / transferFrom / approve / increaseAllowance / increaseApproval),
+/// Permit2.approve,
 /// NFT (setApprovalForAll / safeTransferFrom) และ router สวอปแบบ Uniswap V2 (PancakeSwap, QuickSwap,
 /// TPIXRouter ใช้ชื่อฟังก์ชันชุดเดียวกัน) · อ่านไม่ออก/รูปแบบผิด = [TxActionKind.contractCall] + คำเตือน
 /// ไม่เดา ไม่โยน error (ข้อมูลจากภายนอก = ไม่เชื่อจนกว่าอ่านผ่าน)
@@ -22,6 +23,7 @@ import '../models/chain_config.dart';
 import '../models/token_info.dart';
 import '../utils/units.dart';
 import 'rpc_client.dart' show RpcException;
+import 'token_trust.dart' show TokenTrustService;
 
 /// สิ่งที่ธุรกรรมทำ
 enum TxActionKind {
@@ -62,11 +64,31 @@ enum TxWarning {
   /// สวอปผ่าน router ที่แอปไม่รู้จัก
   unknownRouter(TxRisk.caution),
 
+  /// สวอปที่ส่งเหรียญหลักให้ router ที่แอปไม่รู้จัก — ตัวเลข "ได้อย่างน้อย" เป็นแค่สิ่งที่คำขออ้าง
+  unknownRouterValue(TxRisk.danger),
+
   /// อ่านไม่ออกว่าทำอะไร
   unknownFunction(TxRisk.caution),
 
+  /// ฟังก์ชันที่แอปอ่านไม่ออก เรียกบนสัญญาเหรียญที่แอปรู้จัก — approve แบบแปลก ๆ มักซ่อนอยู่ในนี้
+  unknownCallOnToken(TxRisk.danger),
+
   /// data อ่านตามฟังก์ชันที่อ้างไม่ได้
-  malformed(TxRisk.caution),
+  /// ★ เดิม caution: selector ที่รู้จัก (เช่น approve) แต่ data ผิดรูป ยังรันได้บนบางสัญญา → แดง
+  malformed(TxRisk.danger),
+
+  /// data เข้ารหัสไม่ตรงมาตรฐาน (ไบต์บนของ address ไม่เป็น 0 / bool ไม่ใช่ 0-1) แต่สัญญาเก่า (ABI coder v1
+  /// เช่น USDT) ยังรับ — อ่านแบบที่สัญญานั้นอ่าน แล้วเตือนแดงว่ากำลังซ่อนคำสั่งจริง
+  nonCanonical(TxRisk.danger),
+
+  /// เหรียญที่ผู้ใช้เพิ่มเอง ตั้งชื่อซ้ำกับเหรียญที่แอปรู้จัก (คนละที่อยู่) — ฝั่งที่จ่าย/โทเค็นของการโอน-อนุญาต
+  lookalikeToken(TxRisk.danger),
+
+  /// เหมือน [lookalikeToken] แต่เป็นเหรียญที่จะได้จากการสวอป
+  lookalikeTokenOut(TxRisk.danger),
+
+  /// สวอป: เหรียญที่จะได้ไม่ใช่เหรียญที่แอปติดมาให้ (ผู้ใช้เพิ่มเอง / ไม่รู้จัก)
+  unverifiedTokenOut(TxRisk.caution),
 
   /// ส่งเหรียญหลักไปพร้อมธุรกรรมที่ไม่ใช่การสวอปด้วยเหรียญหลัก
   valueWithCall(TxRisk.caution);
@@ -81,7 +103,14 @@ class TxToken {
   final String? symbol;
   final int? decimals;
 
-  const TxToken(this.address, {this.symbol, this.decimals});
+  /// true = เหรียญที่แอปติดมาให้ (knownTokens / autoTokensFor / wrapped native / เหรียญหลัก)
+  /// false = ผู้ใช้เพิ่มเอง หรือไม่รู้จัก — ชื่อตั้งเองได้ จึงโชว์ที่อยู่สั้นต่อท้ายชื่อเสมอ
+  final bool bundled;
+
+  /// เหรียญที่ผู้ใช้เพิ่มเอง แต่ชื่อซ้ำกับเหรียญที่แอปรู้จักบนเชนนั้น (คนละที่อยู่)
+  final bool lookalike;
+
+  const TxToken(this.address, {this.symbol, this.decimals, this.bundled = false, this.lookalike = false});
 
   bool get known => symbol != null && decimals != null;
 }
@@ -203,6 +232,11 @@ class TxDecoder {
   ///   เหรียญมีม (supply ระดับล้านล้าน) อนุญาตจำนวนมากจริงจะขึ้นแดงด้วย — ยอมได้ ผู้ใช้ติ๊กแล้วไปต่อได้
   static final BigInt unlimitedThreshold = BigInt.two.pow(96);
 
+  /// ไม่จำกัด = ถึง [unlimitedThreshold] หรือ (รู้ทศนิยม) ตั้งแต่ 1 หมื่นล้านเหรียญเต็มขึ้นไป
+  /// ★ USDT/USDC 6 ทศนิยม: 10^20 หน่วยย่อย = 10^14 เหรียญ แต่ยังต่ำกว่า 2^96 → เดิมขึ้นแค่เหลือง
+  static bool isUnlimited(BigInt amount, int? decimals) =>
+      amount >= unlimitedThreshold || (decimals != null && amount >= BigInt.from(10).pow(decimals + 10));
+
   /// ชื่อ DEX router ที่แอปใช้เอง (ที่อยู่อยู่ใน [ChainConfig.dexRouterAddress])
   static const _dexNames = {56: 'PancakeSwap V2', 137: 'QuickSwap', 1: 'Uniswap V2'};
 
@@ -215,6 +249,9 @@ class TxDecoder {
 
   /// อ่านธุรกรรม — [signer] = กระเป๋าที่จะเซ็น (ใช้ตรวจว่าผลสวอปเข้ากระเป๋านี้ไหม · null = ไม่ตรวจ)
   /// [userTokens] = โทเค็นที่ผู้ใช้เพิ่มไว้ (ชื่อ/ทศนิยม ของสัญญาที่แอปไม่ได้ติดมาให้)
+  /// [knownContracts] = สัญญาที่แอปรู้จักเพิ่มจาก [ChainConfig] (ที่อยู่ตัวพิมพ์เล็ก → ชื่อ) เช่น router ของ
+  /// TPIX DEX ที่ได้จากทะเบียนของเซิร์ฟเวอร์ · [wrappedNatives] = wrapped native เพิ่ม (ตัวพิมพ์เล็ก)
+  /// ★ ผู้เรียกเป็นคนโหลดมา — ตัวอ่านนี้ไม่ยิงเน็ตเอง
   static TxDecoded decode({
     required int chainId,
     required String to,
@@ -222,8 +259,11 @@ class TxDecoder {
     Uint8List? data,
     String? signer,
     Iterable<TokenInfo> userTokens = const [],
+    Map<String, String> knownContracts = const {},
+    Set<String> wrappedNatives = const {},
   }) {
     final bytes = data ?? Uint8List(0);
+    String? contractLabel(int chainId, String address) => TxDecoder.contractLabel(chainId, address, knownContracts);
     final targetLabel = contractLabel(chainId, to);
     if (bytes.isEmpty) {
       return TxDecoded(
@@ -237,31 +277,45 @@ class TxDecoder {
     }
 
     final selector = bytes.length >= 4 ? '0x${bytesToHex(bytes.sublist(0, 4))}' : null;
-    TxDecoded unknown({bool malformed = false}) => TxDecoded(
-          kind: TxActionKind.contractCall,
-          selector: selector,
-          dataLength: bytes.length,
-          target: to,
-          targetLabel: targetLabel,
-          value: value,
-          warnings: [
-            malformed ? TxWarning.malformed : TxWarning.unknownFunction,
-            if (value > BigInt.zero) TxWarning.valueWithCall,
-          ],
-        );
+    TxToken tokenAt(String address) => _token(chainId, address, userTokens);
+    TxDecoded unknown({bool malformed = false}) {
+      // ฟังก์ชันที่อ่านไม่ออกบนสัญญาเหรียญที่แอปรู้จัก = แดง (approve แบบชื่อแปลก/ฟังก์ชันลับ ซ่อนอยู่ในนี้ได้)
+      // ยกเว้น deposit()/withdraw(uint256) บน wrapped native = ห่อ/แกะเหรียญหลักตามปกติ (คงเหลือง)
+      final onToken = malformed ? null : tokenAt(to);
+      final tokenCall = onToken != null && onToken.known && !_isWrapCall(chainId, to, selector, wrappedNatives);
+      return TxDecoded(
+        kind: TxActionKind.contractCall,
+        selector: selector,
+        dataLength: bytes.length,
+        target: to,
+        targetLabel: targetLabel,
+        value: value,
+        token: tokenCall ? onToken : null,
+        warnings: [
+          malformed
+              ? TxWarning.malformed
+              : (tokenCall ? TxWarning.unknownCallOnToken : TxWarning.unknownFunction),
+          if (value > BigInt.zero) TxWarning.valueWithCall,
+        ],
+      );
+    }
 
     if (selector == null) return unknown(malformed: true);
     final fn = _bySelector[selector.substring(2)];
     if (fn == null) return unknown();
     final args = _Abi(Uint8List.sublistView(bytes, 4));
-    TxToken tokenAt(String address) => _token(chainId, address, userTokens);
     final valueWarn = [if (value > BigInt.zero && !fn.nativeIn) TxWarning.valueWithCall];
+    // อ่านแบบผ่อนปรน (แบบที่สัญญา ABI coder v1 อ่าน) — เจอช่องที่เข้ารหัสไม่ตรงมาตรฐาน = แดง
+    // ★ เรียกหลังอ่านพารามิเตอร์ครบแล้วเท่านั้น (ธงตั้งระหว่างอ่าน)
+    List<TxWarning> flags() => [if (args.nonCanonical) TxWarning.nonCanonical];
+    List<TxWarning> lookalike(TxToken t) => [if (t.lookalike) TxWarning.lookalikeToken];
 
     switch (fn) {
       case _Fn.transfer:
         final recipient = args.address(0);
         final amount = args.uint(1);
         if (recipient == null || amount == null) return unknown(malformed: true);
+        final token = tokenAt(to);
         return TxDecoded(
           kind: TxActionKind.tokenTransfer,
           selector: selector,
@@ -269,11 +323,11 @@ class TxDecoder {
           target: to,
           targetLabel: targetLabel,
           value: value,
-          token: tokenAt(to),
+          token: token,
           counterparty: recipient,
           counterpartyLabel: contractLabel(chainId, recipient),
           amount: amount,
-          warnings: valueWarn,
+          warnings: [...flags(), ...lookalike(token), ...valueWarn],
         );
 
       case _Fn.transferFrom:
@@ -281,6 +335,7 @@ class TxDecoder {
         final recipient = args.address(1);
         final amount = args.uint(2);
         if (src == null || recipient == null || amount == null) return unknown(malformed: true);
+        final token = tokenAt(to);
         return TxDecoded(
           kind: TxActionKind.tokenTransferFrom,
           selector: selector,
@@ -288,21 +343,32 @@ class TxDecoder {
           target: to,
           targetLabel: targetLabel,
           value: value,
-          token: tokenAt(to),
+          token: token,
           from: src,
           counterparty: recipient,
           counterpartyLabel: contractLabel(chainId, recipient),
           amount: amount,
-          warnings: valueWarn,
+          warnings: [...flags(), ...lookalike(token), ...valueWarn],
         );
 
       case _Fn.approve:
       case _Fn.increaseAllowance:
-        final spender = args.address(0);
-        final amount = args.uint(1);
-        if (spender == null || amount == null) return unknown(malformed: true);
+      case _Fn.increaseApproval:
+      case _Fn.permit2Approve:
+        // Permit2: approve(token, spender, uint160 amount, uint48 expiration) ที่สัญญา Permit2 เท่านั้น
+        // (ที่อื่น selector นี้ = ฟังก์ชันที่แอปไม่รู้จัก)
+        final permit2 = fn == _Fn.permit2Approve;
+        if (permit2 && !_isPermit2(chainId, to)) return unknown();
+        final tokenAddress = permit2 ? args.address(0) : to;
+        final spender = args.address(permit2 ? 1 : 0);
+        final amount = permit2 ? args.uintBits(2, 160) : args.uint(1);
+        final expiration = permit2 ? args.uintBits(3, 48) : BigInt.zero;
+        if (tokenAddress == null || spender == null || amount == null || expiration == null) {
+          return unknown(malformed: true);
+        }
+        final token = tokenAt(tokenAddress);
         final spenderLabel = contractLabel(chainId, spender);
-        final unlimited = amount >= unlimitedThreshold;
+        final unlimited = isUnlimited(amount, token.decimals);
         // 0 = ยกเลิกสิทธิ์ (ไม่ต้องเตือน) · ไม่จำกัด = แดงเมื่อผู้ได้สิทธิ์ไม่ใช่สัญญาที่แอปรู้จัก
         final TxWarning? approvalWarning = amount == BigInt.zero
             ? null
@@ -310,18 +376,18 @@ class TxDecoder {
                 ? (spenderLabel == null ? TxWarning.unlimitedApproval : TxWarning.unlimitedApprovalKnown)
                 : (spenderLabel == null ? TxWarning.unknownSpender : null);
         return TxDecoded(
-          kind: fn == _Fn.approve ? TxActionKind.approve : TxActionKind.increaseAllowance,
+          kind: fn == _Fn.approve || permit2 ? TxActionKind.approve : TxActionKind.increaseAllowance,
           selector: selector,
           dataLength: bytes.length,
           target: to,
-          targetLabel: targetLabel,
+          targetLabel: permit2 ? 'Permit2' : targetLabel,
           value: value,
-          token: tokenAt(to),
+          token: token,
           counterparty: spender,
           counterpartyLabel: spenderLabel,
           amount: amount,
           unlimited: unlimited,
-          warnings: [?approvalWarning, ...valueWarn],
+          warnings: [...flags(), ?approvalWarning, ...lookalike(token), ...valueWarn],
         );
 
       case _Fn.setApprovalForAll:
@@ -339,7 +405,7 @@ class TxDecoder {
           counterparty: operator,
           counterpartyLabel: contractLabel(chainId, operator),
           approved: approved,
-          warnings: [if (approved) TxWarning.approvalForAll, ...valueWarn],
+          warnings: [...flags(), if (approved) TxWarning.approvalForAll, ...valueWarn],
         );
 
       case _Fn.safeTransferFrom721:
@@ -364,7 +430,7 @@ class TxDecoder {
           counterpartyLabel: contractLabel(chainId, recipient),
           nftId: id,
           amountOut: count,
-          warnings: valueWarn,
+          warnings: [...flags(), ...valueWarn],
         );
 
       default:
@@ -378,7 +444,9 @@ class TxDecoder {
           return unknown(malformed: true);
         }
         final chain = ChainConfig.byId(chainId);
-        final native = TxToken(TokenDef.nativeAddress, symbol: chain.symbol, decimals: chain.decimals);
+        final native = TxToken(TokenDef.nativeAddress, symbol: chain.symbol, decimals: chain.decimals, bundled: true);
+        final tokenIn = fn.nativeIn ? native : tokenAt(path.first);
+        final tokenOut = fn.nativeOut ? native : tokenAt(path.last);
         final BigInt pay;
         final BigInt get;
         if (fn.nativeIn) {
@@ -398,47 +466,90 @@ class TxDecoder {
           target: to,
           targetLabel: targetLabel,
           value: value,
-          token: fn.nativeIn ? native : tokenAt(path.first),
-          tokenOut: fn.nativeOut ? native : tokenAt(path.last),
+          token: tokenIn,
+          tokenOut: tokenOut,
           counterparty: recipient,
           counterpartyLabel: contractLabel(chainId, recipient),
           amount: pay,
           amountOut: get,
           exactOut: fn.exactOut,
           warnings: [
+            ...flags(),
             if (signer != null && recipient.toLowerCase() != signer.toLowerCase()) TxWarning.swapToOther,
-            if (targetLabel == null) TxWarning.unknownRouter,
+            // router ที่ไม่รู้จัก + ส่งเหรียญหลักไปด้วย = เหรียญออกจากกระเป๋าทันที ตัวเลข "ได้อย่างน้อย" รับรองไม่ได้ → แดง
+            if (targetLabel == null)
+              fn.nativeIn && value > BigInt.zero ? TxWarning.unknownRouterValue : TxWarning.unknownRouter,
+            ...lookalike(tokenIn),
+            if (tokenOut.lookalike)
+              TxWarning.lookalikeTokenOut
+            else if (!tokenOut.bundled)
+              TxWarning.unverifiedTokenOut,
             ...valueWarn,
           ],
         );
     }
   }
 
-  /// ชื่อของสัญญาที่แอปรู้จักบนเชนนั้น — null = ไม่รู้จัก
-  static String? contractLabel(int chainId, String address) {
+  /// ชื่อของสัญญาที่แอปรู้จักบนเชนนั้น — null = ไม่รู้จัก · [extra] = ที่ผู้เรียกรู้เพิ่ม (ตัวพิมพ์เล็ก → ชื่อ)
+  static String? contractLabel(int chainId, String address, [Map<String, String> extra = const {}]) {
     final chain = ChainConfig.byId(chainId);
     if (chain.chainId != chainId) return null;
     final a = address.toLowerCase();
+    final fromCaller = extra[a];
+    if (fromCaller != null) return fromCaller;
     if (chain.dexRouterAddress?.toLowerCase() == a) return _dexNames[chainId] ?? 'DEX router';
     if (chain.bridgeAddress?.toLowerCase() == a) return 'TPIX Bridge';
     return null;
   }
 
+  /// Permit2 ของ Uniswap — ที่อยู่เดียวกันทุกเชน (deploy ด้วย CREATE2)
+  static const permit2Address = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+
+  /// เชนที่ Permit2 ตัวจริงอยู่ (TPIX Chain ไม่มี — ที่อยู่นี้บน TPIX = สัญญาอะไรก็ได้)
+  static const _permit2Chains = {1, 56, 137};
+
+  static bool _isPermit2(int chainId, String address) =>
+      _permit2Chains.contains(chainId) && address.toLowerCase() == permit2Address.toLowerCase();
+
+  static final _wrapSelectors = {selectorOf('deposit()'), selectorOf('withdraw(uint256)')};
+
+  /// deposit()/withdraw(uint256) บน wrapped native ของเชนนั้น (WBNB/WMATIC/WETH · WTPIX บน TPIX Chain = WETH9)
+  static bool _isWrapCall(int chainId, String to, String? selector, Set<String> wrappedNatives) {
+    if (selector == null || !_wrapSelectors.contains(selector)) return false;
+    final chain = ChainConfig.byId(chainId);
+    if (chain.chainId != chainId) return false;
+    final a = to.toLowerCase();
+    if (chain.wrappedNativeAddress?.toLowerCase() == a || wrappedNatives.contains(a)) return true;
+    return chainId == 4289 && a == ChainConfig.wtpixAddress.toLowerCase();
+  }
+
   /// โทเค็นตามที่อยู่ — ตัวที่แอปติดมา (USDT/USDC/wTPIX) ก่อน แล้วค่อยตัวที่ผู้ใช้เพิ่มไว้
+  /// ตัวที่ผู้ใช้เพิ่มแต่ชื่อซ้ำเหรียญที่แอปรู้จัก (USDT ปลอม ฯลฯ) = [TxToken.lookalike]
   static TxToken _token(int chainId, String address, Iterable<TokenInfo> userTokens) {
     final a = address.toLowerCase();
     final chain = ChainConfig.byId(chainId);
-    if (chain.chainId == chainId) {
-      for (final t in [...chain.knownTokens, ...ChainConfig.autoTokensFor(chainId)]) {
-        if (t.address.toLowerCase() == a) return TxToken(address, symbol: t.symbol, decimals: t.decimals);
+    final onChain = chain.chainId == chainId;
+    final bundled = onChain ? [...chain.knownTokens, ...ChainConfig.autoTokensFor(chainId)] : const <TokenDef>[];
+    final wrappedSymbol = 'W${chain.symbol}';
+    for (final t in bundled) {
+      if (t.address.toLowerCase() == a) {
+        return TxToken(address, symbol: t.symbol, decimals: t.decimals, bundled: true);
       }
-      if (chain.wrappedNativeAddress?.toLowerCase() == a) {
-        return TxToken(address, symbol: 'W${chain.symbol}', decimals: chain.decimals);
-      }
+    }
+    if (onChain && chain.wrappedNativeAddress?.toLowerCase() == a) {
+      return TxToken(address, symbol: wrappedSymbol, decimals: chain.decimals, bundled: true);
     }
     for (final t in userTokens) {
       if (t.chainId == chainId && t.contractAddress.toLowerCase() == a) {
-        return TxToken(address, symbol: t.symbol, decimals: t.decimals);
+        // เทียบ "โครง" ของชื่อ (TokenTrustService.skeleton — ตัวเดียวกับหน้าเพิ่มโทเค็น) ไม่ใช่ตัวอักษรตรง ๆ
+        // → "USDТ" (T ซีริลลิก), "U S D T", อักขระซ่อน ก็จับได้
+        final s = TokenTrustService.skeleton(t.symbol);
+        final lookalike = onChain &&
+            s.isNotEmpty &&
+            (bundled.any((b) => TokenTrustService.skeleton(b.symbol) == s) ||
+                (chain.wrappedNativeAddress != null && TokenTrustService.skeleton(wrappedSymbol) == s) ||
+                TokenTrustService.skeleton(chain.symbol) == s);
+        return TxToken(address, symbol: t.symbol, decimals: t.decimals, lookalike: lookalike);
       }
     }
     return TxToken(address);
@@ -468,13 +579,23 @@ class TxDecoder {
       return label == null ? shown : '$shown ($label)';
     }
 
-    String tokenName(TxToken? token) =>
-        token == null ? '—' : (token.known ? token.symbol! : fill('txr.unknownToken', {'address': _checksum(token.address)}));
+    // เหรียญที่ผู้ใช้เพิ่มเอง: ชื่อตั้งเองได้ → ต่อท้ายที่อยู่สั้นเสมอ ให้แยกจากเหรียญที่แอปติดมาได้
+    String symbolOf(TxToken token) =>
+        token.bundled ? token.symbol! : '${token.symbol} (${_short(token.address)})';
+
+    String tokenName(TxToken? token) => token == null
+        ? '—'
+        : (token.known ? symbolOf(token) : fill('txr.unknownToken', {'address': _checksum(token.address)}));
 
     String amountOf(BigInt amount, TxToken? token) {
-      if (token != null && token.known) return '${Units.format(amount, token.decimals!)} ${token.symbol}';
+      if (token != null && token.known) return '${Units.format(amount, token.decimals!)} ${symbolOf(token)}';
       return fill('txr.rawUnits', {'n': '$amount', 'token': tokenName(token)});
     }
+
+    String lookalikeText(TxToken? token) => fill('txr.warn.lookalike', {
+          'symbol': token?.symbol?.trim() ?? '',
+          'address': _checksum(token?.address ?? ''),
+        });
 
     final native = '${Units.format(d.value, chain.decimals)} ${chain.symbol}';
     final warnings = <String>[
@@ -486,8 +607,14 @@ class TxDecoder {
           TxWarning.approvalForAll => t('txr.warn.approvalForAll'),
           TxWarning.swapToOther => fill('txr.warn.swapToOther', {'to': _checksum(d.counterparty ?? '')}),
           TxWarning.unknownRouter => t('txr.warn.unknownRouter'),
+          TxWarning.unknownRouterValue => fill('txr.warn.unknownRouterValue', {'amount': native}),
           TxWarning.unknownFunction => t('txr.warn.unknownFunction'),
+          TxWarning.unknownCallOnToken => fill('txr.warn.unknownCallOnToken', {'token': tokenName(d.token)}),
           TxWarning.malformed => t('txr.warn.malformed'),
+          TxWarning.nonCanonical => t('txr.warn.nonCanonical'),
+          TxWarning.lookalikeToken => lookalikeText(d.token),
+          TxWarning.lookalikeTokenOut => lookalikeText(d.tokenOut),
+          TxWarning.unverifiedTokenOut => t('txr.warn.unverifiedTokenOut'),
           TxWarning.valueWithCall => fill('txr.warn.valueWithCall', {'amount': native}),
         },
     ];
@@ -556,6 +683,12 @@ class TxDecoder {
       return address;
     }
   }
+
+  /// "0x1234…abcd"
+  static String _short(String address) {
+    final s = _checksum(address);
+    return s.length <= 12 ? s : '${s.substring(0, 6)}…${s.substring(s.length - 4)}';
+  }
 }
 
 /// ผลการประเมินค่าธรรมเนียมก่อนผู้ใช้ยืนยัน
@@ -612,6 +745,12 @@ enum _Fn {
   transferFrom('transferFrom(address,address,uint256)'),
   approve('approve(address,uint256)'),
   increaseAllowance('increaseAllowance(address,uint256)'),
+
+  /// ชื่อเดิมของ increaseAllowance ใน OpenZeppelin รุ่นเก่า
+  increaseApproval('increaseApproval(address,uint256)'),
+
+  /// Permit2.approve(token, spender, amount, expiration) — อ่านเฉพาะเมื่อ to = Permit2
+  permit2Approve('approve(address,address,uint160,uint48)'),
   setApprovalForAll('setApprovalForAll(address,bool)'),
   safeTransferFrom721('safeTransferFrom(address,address,uint256)'),
   safeTransferFrom721Data('safeTransferFrom(address,address,uint256,bytes)'),
@@ -646,33 +785,49 @@ enum _Fn {
 }
 
 /// อ่านพารามิเตอร์ ABI (ช่องละ 32 ไบต์) แบบตรวจขอบเขตทุกครั้ง — อ่านไม่ได้ = null ไม่โยน
+/// ★ อ่านแบบผ่อนปรนเหมือนสัญญา ABI coder v1 (Solidity < 0.8 เช่น USDT): address = 20 ไบต์ท้าย,
+///   bool = ไม่ใช่ 0 · เดิมตีว่า "ผิดรูป" (เหลือง) ทั้งที่สัญญาพวกนี้รันเป็น approve ไม่จำกัดจริง
+///   ช่องที่ไม่ตรงมาตรฐาน → ตั้ง [nonCanonical] ให้ผู้เรียกเตือนแดง
 class _Abi {
   final Uint8List b;
   _Abi(this.b);
 
+  /// เจอช่องที่เข้ารหัสไม่ตรงมาตรฐานระหว่างอ่าน (ไบต์บนของ address/uintN ไม่เป็น 0 · bool ไม่ใช่ 0/1)
+  bool nonCanonical = false;
+
   BigInt? uint(int slot) => _wordAt(slot * 32);
+
+  /// uintN (N < 256) — ตัดเหลือ N บิตล่าง (แบบ ABI coder v1) · บิตบนไม่เป็น 0 = [nonCanonical]
+  BigInt? uintBits(int slot, int bits) {
+    final v = uint(slot);
+    if (v == null) return null;
+    final mask = (BigInt.one << bits) - BigInt.one;
+    if (v > mask) nonCanonical = true;
+    return v & mask;
+  }
 
   BigInt? _wordAt(int offset) {
     if (offset < 0 || offset + 32 > b.length) return null;
     return BigInt.parse(bytesToHex(b.sublist(offset, offset + 32)), radix: 16);
   }
 
-  /// ที่อยู่ = 20 ไบต์ท้ายของช่อง · 12 ไบต์หน้าต้องเป็น 0 (ไม่งั้นไม่ใช่ address ตาม ABI)
+  /// ที่อยู่ = 20 ไบต์ท้ายของช่อง · 12 ไบต์หน้าไม่เป็น 0 = [nonCanonical] (สัญญาเก่ายังรับ)
   String? address(int slot) => _addressAt(slot * 32);
 
   String? _addressAt(int offset) {
     if (offset < 0 || offset + 32 > b.length) return null;
     for (var i = 0; i < 12; i++) {
-      if (b[offset + i] != 0) return null;
+      if (b[offset + i] != 0) nonCanonical = true;
     }
     return '0x${bytesToHex(b.sublist(offset + 12, offset + 32))}';
   }
 
+  /// bool = ไม่ใช่ 0 (แบบ ABI coder v1) · ค่าอื่นนอกจาก 0/1 = [nonCanonical]
   bool? boolean(int slot) {
     final v = uint(slot);
-    if (v == BigInt.zero) return false;
-    if (v == BigInt.one) return true;
-    return null;
+    if (v == null) return null;
+    if (v > BigInt.one) nonCanonical = true;
+    return v != BigInt.zero;
   }
 
   /// address[] แบบ dynamic: ช่อง [slot] เก็บตำแหน่งเริ่ม → ความยาว → สมาชิก (ไม่เกิน 8 ตัว)

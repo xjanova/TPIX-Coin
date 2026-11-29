@@ -56,6 +56,7 @@ import '../widgets/bridge_widgets.dart' show BridgeAckTile;
 import '../widgets/tx_warnings_box.dart';
 import 'bug_reporter.dart';
 import 'db_service.dart';
+import 'tpix_dex_service.dart' show TpixDexService;
 import 'tx_decoder.dart';
 import 'wallet_service.dart';
 
@@ -502,6 +503,14 @@ class PeerSignService {
     final l = context.read<LocaleProvider>();
     final wallet = context.read<WalletProvider>();
     final txChain = chain; // ไม่เป็น null แล้ว — closure ของค่าธรรมเนียมข้างล่างใช้ตัวแปร final นี้
+    // เชน TPIX: router ของ TPIX DEX มาจากทะเบียนของเซิร์ฟเวอร์ — รอโหลดสั้น ๆ (3 วิ) ไม่ได้ = ไม่มีชื่อ
+    if (chainId == ChainConfig.tpix.chainId) {
+      try {
+        await TpixDexService.loadConfig().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      if (!context.mounted) return true;
+    }
+    final hints = TpixDexService.decoderHints(chainId);
     final decoded = TxDecoder.decode(
       chainId: chainId,
       to: to,
@@ -509,6 +518,8 @@ class PeerSignService {
       data: data,
       signer: signer.address,
       userTokens: wallet.tokens,
+      knownContracts: hints.contracts,
+      wrappedNatives: hints.wrapped,
     );
     final described = TxDecoder.describe(decoded, l.t, chain: txChain, signer: signer.address);
     // ประเมินระหว่างผู้ใช้อ่าน — ทางเดียวกับตอนส่งจริงข้างล่าง (ราคาของโหนด · เชนไม่มีค่าแก๊ส = 0)

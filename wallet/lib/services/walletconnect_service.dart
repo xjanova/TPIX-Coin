@@ -8,6 +8,7 @@ import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
+import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
 import 'package:tpix_wallet/services/tx_decoder.dart' show TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
@@ -549,6 +550,7 @@ class WalletConnectService extends ChangeNotifier {
           return;
         }
         _requests.add(event);
+        _ensureTpixDexConfig(event.chainId);
         _notify();
         onRequestReceived?.call(event);
     }
@@ -869,13 +871,24 @@ class WalletConnectService extends ChangeNotifier {
     final request = pendingRequest;
     if (request == null) return null;
     final wallet = _walletProvider;
+    // router ของ TPIX DEX มาจากทะเบียนของเซิร์ฟเวอร์ (ไม่อยู่ใน ChainConfig) — ใช้ตัวที่โหลดไว้แล้ว
+    final hints = TpixDexService.decoderHints(int.tryParse(request.chainId.split(':').last) ?? -1);
     return WcRequestView.build(
       method: request.method,
       params: request.params,
       chainId: request.chainId,
       userTokens: wallet?.tokens ?? const [],
       signer: wallet?.address,
+      knownContracts: hints.contracts,
+      wrappedNatives: hints.wrapped,
     );
+  }
+
+  /// คำขอบนเชน TPIX แต่ยังไม่เคยโหลดทะเบียน DEX → โหลดเบื้องหลัง แล้ววาดการ์ดใหม่
+  /// (ไม่งั้นสวอปจากเว็บ tpix.online ขึ้น "router ที่ไม่รู้จัก" / แดงเมื่อจ่ายเป็น TPIX)
+  void _ensureTpixDexConfig(String chainId) {
+    if (chainId != 'eip155:${ChainConfig.tpix.chainId}' || TpixDexService.lastConfig != null) return;
+    unawaited(TpixDexService.loadConfig().then((_) => _notify(), onError: (_) {}));
   }
 
   /// ค่าธรรมเนียมสูงสุดของคำขอส่งธุรกรรมตัวหน้าสุด — ประเมินครั้งเดียวต่อคำขอต่อกระเป๋า (ใหม่เมื่อเก่ากว่า [_feeQuoteTtl])

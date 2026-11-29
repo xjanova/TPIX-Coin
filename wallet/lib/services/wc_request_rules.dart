@@ -422,12 +422,15 @@ class WcRequestView {
   });
 
   /// [userTokens] = โทเค็นที่ผู้ใช้เพิ่มไว้ (ชื่อ/ทศนิยมของสัญญาที่แอปไม่ได้ติดมา) · [signer] = กระเป๋าที่เปิดอยู่
+  /// [knownContracts] / [wrappedNatives] = ส่งต่อให้ [TxDecoder.decode] (เช่น router ของ TPIX DEX)
   static WcRequestView build({
     required String method,
     required dynamic params,
     required String chainId,
     Iterable<TokenInfo> userTokens = const [],
     String? signer,
+    Map<String, String> knownContracts = const {},
+    Set<String> wrappedNatives = const {},
   }) {
     final id = int.tryParse(chainId.split(':').last);
     final chain = id == null ? null : _chainOrNull(id);
@@ -465,6 +468,8 @@ class WcRequestView {
                   data: tx.data,
                   signer: signer,
                   userTokens: userTokens,
+                  knownContracts: knownContracts,
+                  wrappedNatives: wrappedNatives,
                 ),
         );
       case 'eth_signTypedData':

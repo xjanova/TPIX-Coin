@@ -354,6 +354,16 @@ class TpixDexService {
   /// คอนฟิกล่าสุดที่โหลดได้ (null = ยังไม่เคยโหลดสำเร็จ)
   static TpixDexConfig? get lastConfig => _config;
 
+  /// สัญญาของ TPIX DEX ให้ [TxDecoder.decode] รู้จัก (จากคอนฟิกที่โหลดไว้แล้ว — ไม่ยิงเน็ต)
+  /// เชนอื่น / ยังไม่เคยโหลด / ทะเบียนใช้ไม่ได้ = ว่าง (การ์ดโชว์ "สัญญาที่ไม่รู้จัก" ตามเดิม)
+  static ({Map<String, String> contracts, Set<String> wrapped}) decoderHints(int chainId) {
+    final cfg = _config;
+    if (chainId != ChainConfig.tpix.chainId || cfg == null || !cfg.usable) {
+      return (contracts: const <String, String>{}, wrapped: const <String>{});
+    }
+    return (contracts: {cfg.router!: 'TPIX DEX'}, wrapped: {cfg.wtpix!});
+  }
+
   // ── ที่อยู่ ──
 
   /// ที่อยู่สัญญารูปแบบถูก → ตัวพิมพ์เล็ก · ว่าง/ผิดรูป/ศูนย์ → null
