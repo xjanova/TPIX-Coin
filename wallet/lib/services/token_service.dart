@@ -335,6 +335,17 @@ class TokenService {
     return tpixDefaults;
   }
 
+  /// ลืมว่าเคยเพิ่มโทเค็นมาตรฐานให้ช่องนี้ (ทุกเชน) — เรียกตอนลบกระเป๋า
+  ///
+  /// ★ ช่องที่ว่างถูกแจกให้กระเป๋าใบใหม่ซ้ำ (_nextSlot เอาช่องว่างที่เลขน้อยสุด)
+  ///   ไม่ล้าง = กระเป๋าใหม่ไม่ได้เหรียญที่กระเป๋าเก่าเคยลบทิ้งไป
+  static Future<void> forgetDefaultTokens(int walletSlot) async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final chain in ChainConfig.all) {
+      await prefs.remove('auto_tokens_${chain.chainId}_slot_$walletSlot');
+    }
+  }
+
   /// Get list of known/popular tokens for any chain.
   static List<Map<String, String>> knownTokensForChain(int chainId) {
     final chain = ChainConfig.byId(chainId);

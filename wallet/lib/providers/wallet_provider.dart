@@ -702,6 +702,15 @@ class WalletProvider extends ChangeNotifier {
     WalletAuthService.clearSession(); // Clear auth on slot delete
     final previousAddress = _address;
     await _walletService.deleteWalletBySlot(slot);
+    // ช่องนี้จะถูกแจกให้กระเป๋าใบใหม่ซ้ำ → ล้างโทเค็นของช่อง + บันทึก "เคยเพิ่มเหรียญมาตรฐานแล้ว"
+    // (ไม่ล้าง = กระเป๋าใหม่ได้รายการเหรียญของใบเก่า และไม่ได้เหรียญที่ใบเก่าเคยลบ)
+    // ล้มก็ไม่ขวางการลบกระเป๋า — แค่ log ไว้
+    try {
+      await DbService.deleteTokensForSlot(slot);
+      await TokenService.forgetDefaultTokens(slot);
+    } catch (e) {
+      debugPrint('deleteWallet: token cleanup failed ${e.runtimeType}');
+    }
     _address = _walletService.address;
     if (_address != previousAddress) _clearWalletScopedState();
     if (_walletService.walletCount > 0) {

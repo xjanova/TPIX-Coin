@@ -163,6 +163,24 @@ void main() {
       expect(await keys(2), all);
     });
 
+    test('ลบกระเป๋า (ล้างช่อง) → กระเป๋าใหม่ที่ได้ช่องเดิมได้เหรียญมาตรฐานครบอีกครั้ง', () async {
+      TokenService.clientFactory =
+          () => MockClient((_) async => http.Response(_realPairsBody, 200));
+
+      await TokenService.ensureDefaultTokens(2);
+      await DbService.removeToken(bscUsdt, 2, chainId: 56);
+      await DbService.removeToken(wtpix, 2, chainId: 56);
+
+      // สิ่งที่ WalletProvider.deleteWalletBySlot ทำกับช่องที่ลบ
+      await DbService.deleteTokensForSlot(2);
+      await TokenService.forgetDefaultTokens(2);
+      expect(await DbService.getTokensForSlot(2), isEmpty);
+
+      await TokenService.ensureDefaultTokens(2);
+      expect((await keys(2)).where((k) => k.startsWith('56:')).toSet(), {'56:$wtpix', '56:$bscUsdt'});
+      expect(await DbService.getTokensForSlot(2), hasLength(6));
+    });
+
     test('กระเป๋าเก่าที่เคยได้ USDT ของ TPIX Chain แล้ว → ได้ WTPIX เพิ่ม ไม่ได้ USDT ซ้ำ', () async {
       SharedPreferences.setMockInitialValues({
         'auto_tokens_4289_slot_1': [_usdt],
