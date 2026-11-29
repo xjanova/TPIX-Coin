@@ -28,11 +28,16 @@
 ///   - Message preview shown to user — they can see what they're signing
 ///   - Nonce echoed back unmodified — prevents response spoofing
 ///   - sign-tx: เชนต้องอยู่ในลิสต์ที่รองรับ + to ต้องเป็น address รูปแบบถูกต้อง
-///     + แสดงเครือข่าย/ปลายทาง/จำนวน/ขนาด data ให้ผู้ใช้เห็นก่อนยืนยันเสมอ
+///     + อ่าน data ว่าธุรกรรมทำอะไรจริง ([TxDecoder]) + ค่าธรรมเนียมสูงสุด ให้ผู้ใช้เห็นก่อนยืนยันเสมอ
+///     + ชื่อแอปต้นทางมาจาก callback (แอปอื่นปลอมได้) — หน้ายืนยันบอกตรง ๆ ว่า "อ้างว่ามาจาก"
+///       และ summary ของลิงก์เป็นแค่ "ข้อความจากแอปที่ขอ" (บรรทัดเดียว แทรกหัวข้อปลอมไม่ได้)
+///     + เสี่ยงสูง (อนุญาตไม่จำกัดให้สัญญาแปลกหน้า / สิทธิ์ NFT ทั้งคอลเลกชัน / สวอปเข้ากระเป๋าอื่น)
+///       ต้องติ๊ก "ตรวจแล้ว" ก่อนปุ่มยืนยันกดได้
 ///
 /// Developed by Xman Studio
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -47,8 +52,14 @@ import '../core/theme.dart';
 import '../models/chain_config.dart';
 import '../models/wallet_info.dart';
 import '../providers/wallet_provider.dart';
+import '../utils/units.dart';
+import '../widgets/bridge_widgets.dart' show BridgeAckTile;
+import '../widgets/tx_auth.dart' show authorizeTransaction;
+import '../widgets/tx_warnings_box.dart';
 import 'bug_reporter.dart';
 import 'db_service.dart';
+import 'tpix_dex_service.dart' show TpixDexService;
+import 'tx_decoder.dart';
 import 'wallet_service.dart';
 
 /// ผลการจับคู่ "ที่อยู่ที่แอปต้นทางขอให้เซ็น" กับกระเป๋าในแอป
@@ -70,6 +81,68 @@ class SignerMatch {
   final SignerMatchKind kind;
   final WalletInfo? wallet; // มีค่าเมื่อ kind == otherWallet
   const SignerMatch(this.kind, {this.wallet});
+}
+
+/// ปุ่มยืนยันของแผ่นคำขอจากแอปอื่น กดไม่ได้ช่วงนี้หลังแผ่นขึ้น (กันแตะพลาด)
+const peerArmDelay = Duration(milliseconds: 700);
+
+/// คำขอจากภายนอกทีละอัน: เซ็น / เซ็น typed / ส่งธุรกรรม (PeerSignService) + เชื่อม TPIX Trade (PeerLinkService)
+/// ★ เดิมหน้าแรกยิงสองตัวโดยไม่รอ → ลิงก์สองอันซ้อนแผ่นสองแผ่น ปุ่มยืนยันตรงตำแหน่งเดียวกัน
+///   แผ่น "เชื่อมกระเป๋า" ที่ดูไม่มีพิษภัยบังแผ่น sign-tx ได้ แล้วแตะสองทีก็ยืนยันทั้งคู่
+class PeerRequestGate {
+  PeerRequestGate._();
+
+  static bool _busy = false;
+
+  /// มีคำขอจากภายนอกเปิดอยู่
+  static bool get busy => _busy;
+
+  /// รัน [task] ถ้าไม่มีคำขออื่นเปิดอยู่ — null = มีอยู่แล้ว ไม่ได้รัน · finally ปลดธงเสมอ (ค้างไม่ได้)
+  static Future<T?> run<T>(Future<T> Function() task) async {
+    if (_busy) return null;
+    _busy = true;
+    try {
+      return await task();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @visibleForTesting
+  static void debugReset() => _busy = false;
+}
+
+/// ห่อปุ่มยืนยันของแผ่นที่เป็น StatelessWidget — [builder] ได้ armed = false ใน [delay] แรก
+class PeerArmDelay extends StatefulWidget {
+  final Widget Function(BuildContext context, bool armed) builder;
+  final Duration delay;
+
+  const PeerArmDelay({super.key, required this.builder, this.delay = peerArmDelay});
+
+  @override
+  State<PeerArmDelay> createState() => _PeerArmDelayState();
+}
+
+class _PeerArmDelayState extends State<PeerArmDelay> {
+  bool _armed = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(widget.delay, () {
+      if (mounted) setState(() => _armed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _armed);
 }
 
 class PeerSignService {
@@ -95,6 +168,34 @@ class PeerSignService {
   /// Caller (HomeScreen._handleDeepLink) checks the return value to know
   /// whether this URI was consumed.
   Future<bool> tryHandle(BuildContext context, Uri uri) async {
+    if (uri.scheme != 'tpixwallet' || !const {'sign', 'sign-typed', 'sign-tx'}.contains(uri.host)) return false;
+    // มีแผ่นคำขออื่นเปิดอยู่ → ไม่ซ้อนแผ่น · callback + nonce ถูกรูป = บอกแอปที่ขอว่า busy
+    if (PeerRequestGate.busy) {
+      await _answerBusy(uri);
+      return true;
+    }
+    return await PeerRequestGate.run(() => _handle(context, uri)) ?? true;
+  }
+
+  /// เวลาที่ตอบ busy ครั้งล่าสุด — ดู [_answerBusy]
+  DateTime? _lastBusyAnswer;
+
+  /// ตอบ error=busy เฉพาะคำขอที่ callback อยู่ในรายการที่เชื่อถือ + nonce ถูกรูป (ไม่งั้นเงียบ)
+  /// ★ ไม่เกินหนึ่งครั้งต่อ 5 วิ: การตอบ = เปิดแอปปลายทางขึ้นมาทับกระเป๋า และลิงก์ sign แอปไหนก็ยิงรัว ๆ ได้
+  ///   ไม่จำกัด = ผู้ใช้ถูกดึงออกจากหน้ายืนยัน/หน้าใส่ PIN ซ้ำไปซ้ำมา
+  Future<void> _answerBusy(Uri uri) async {
+    final nonce = uri.queryParameters['nonce'];
+    final cbUri = Uri.tryParse(uri.queryParameters['callback'] ?? '');
+    if (nonce == null || !RegExp(r'^[a-fA-F0-9]{8,64}$').hasMatch(nonce)) return;
+    if (cbUri == null || !_allowedCallbackSchemes.contains(cbUri.scheme)) return;
+    final now = DateTime.now();
+    final last = _lastBusyAnswer;
+    if (last != null && now.difference(last).abs() < const Duration(seconds: 5)) return;
+    _lastBusyAnswer = now;
+    await _sendCallback(cbUri, nonce: nonce, error: 'busy');
+  }
+
+  Future<bool> _handle(BuildContext context, Uri uri) async {
     if (uri.scheme != 'tpixwallet') return false;
     if (uri.host == 'sign-typed') {
       return _tryHandleTyped(context, uri);
@@ -425,6 +526,13 @@ class PeerSignService {
       return true;
     }
 
+    // value / data ที่ส่งมาแต่ไม่ใช่สตริง (เช่น ตัวเลข JSON) = ผิดรูป
+    // เดิมถือเป็น 0 / ไม่มี data เงียบ ๆ — ธุรกรรมที่ส่งจึงไม่ตรงกับที่แอปขอ (สัญญากลายเป็น "ส่ง 0 BNB")
+    if ((tx['value'] != null && tx['value'] is! String) || (tx['data'] != null && tx['data'] is! String)) {
+      await _sendCallback(cbUri, nonce: nonce, error: 'invalid_tx');
+      return true;
+    }
+
     // value (wei hex) — optional
     BigInt value = BigInt.zero;
     final valueHex = tx['value'];
@@ -458,30 +566,6 @@ class PeerSignService {
 
     if (!context.mounted) return true;
 
-    // ── Preview ให้ผู้ใช้ตรวจก่อนยืนยัน ──
-    final isThai = context.read<LocaleProvider>().isThai;
-    // แสดงจำนวนแบบ 4 ตำแหน่ง: wei ~/ 1e14 → หน่วย 1e-4 → หารต่อด้วย 10000
-    final valueText = value > BigInt.zero
-        ? '${(value ~/ BigInt.from(10).pow(14)).toInt() / 10000} ${chain.symbol}'
-        : '0 ${chain.symbol}';
-    final lines = <String>[
-      if (summary != null && summary.isNotEmpty) ...[
-        '═ ${isThai ? 'รายการ' : 'Action'} ═',
-        '  $summary',
-        '',
-      ],
-      '═ ${isThai ? 'ธุรกรรม' : 'Transaction'} ═',
-      '  ${isThai ? 'เครือข่าย' : 'Network'}: ${chain.name} ($chainId)',
-      '  ${isThai ? 'ปลายทาง' : 'To'}: $to',
-      '  ${isThai ? 'จำนวน' : 'Value'}: $valueText',
-      if (data != null)
-        '  Data: ${data.length} bytes (0x${HEX.encode(data.take(4).toList())}…)',
-      '',
-      isThai
-          ? '⚠ ยืนยันแล้วธุรกรรมจะถูกส่งขึ้นเชนจริงทันที'
-          : '⚠ On confirm this transaction is broadcast on-chain immediately',
-    ];
-
     final sourceName = _sourceAppNames[cbUri.scheme] ?? cbUri.scheme;
     final logMessage = jsonEncode({
       'type': 'sign-tx',
@@ -503,20 +587,77 @@ class PeerSignService {
     );
     if (signer == null || !context.mounted) return true;
 
+    // ── Preview: อ่านจาก data ว่าธุรกรรมทำอะไรจริง ──
+    // ★ ลิงก์นี้แอปไหนในเครื่องก็ยิงได้ (callback tpixtrade:// ไม่ได้พิสูจน์ว่ามาจาก TPIX Trade จริง)
+    //   เดิมหน้ายืนยันขึ้นชื่อ "TPIX Trade" + summary ที่ลิงก์บอกเอง + data แค่ 4 ไบต์แรก
+    //   → approve ไม่จำกัดให้กระเป๋ามิจฉาชีพแต่งชื่อเป็น "Buy BTC" ได้
+    //   ตอนนี้สิ่งที่ธุรกรรมทำมาจาก data เสมอ · summary เป็นแค่ "ข้อความจากแอปที่ขอ" (กระเป๋าไม่ได้ตรวจ)
+    final l = context.read<LocaleProvider>();
+    final wallet = context.read<WalletProvider>();
+    final txChain = chain; // ไม่เป็น null แล้ว — closure ของค่าธรรมเนียมข้างล่างใช้ตัวแปร final นี้
+    // เชน TPIX: router ของ TPIX DEX มาจากทะเบียนของเซิร์ฟเวอร์ — รอโหลดสั้น ๆ (3 วิ) ไม่ได้ = ไม่มีชื่อ
+    if (chainId == ChainConfig.tpix.chainId) {
+      try {
+        await TpixDexService.loadConfig().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+      if (!context.mounted) return true;
+    }
+    final hints = TpixDexService.decoderHints(chainId);
+    final decoded = TxDecoder.decode(
+      chainId: chainId,
+      to: to,
+      value: value,
+      data: data,
+      signer: signer.address,
+      userTokens: wallet.tokens,
+      knownContracts: hints.contracts,
+      wrappedNatives: hints.wrapped,
+    );
+    final described = TxDecoder.describe(decoded, l.t, chain: txChain, signer: signer.address);
+    // ประเมินระหว่างผู้ใช้อ่าน — ทางเดียวกับตอนส่งจริงข้างล่าง (ราคาของโหนด · เชนไม่มีค่าแก๊ส = 0)
+    final fee = TxFeeQuote.fetch(
+      () => wallet.quoteEvmFee(
+        rpcUrl: txChain.rpcUrl,
+        chainId: chainId,
+        from: signer.address,
+        toAddress: to,
+        value: value,
+        data: data,
+      ),
+      gasless: txChain.isGasless,
+    );
+
     final approved = await _showConfirmDialog(
       context,
       sourceName: sourceName,
-      message: lines.join('\n'),
+      message: _txPreview(l, described, decoded, chain: txChain, value: value, data: data, summary: summary),
       signerAddress: signer.address,
       signerName: signer.name,
       addressVerified: signer.verified,
+      tx: _TxSheetInfo(
+        title: l.t('peer.tx.title'),
+        claimNote: l.t('peer.tx.claimed').replaceAll('{app}', sourceName),
+        warnings: described.warnings,
+        risk: described.risk,
+        ackText: l.t('txr.ack'),
+        confirmLabel: l.t('peer.tx.confirm'),
+        broadcastNote: l.t('peer.tx.broadcast'),
+        fee: fee,
+        feeText: (q) => q == null ? l.t('txr.feeEstimating') : '${l.t('txr.fee')}: ${q.text(l.t, txChain)}',
+      ),
     );
 
     if (!context.mounted) return true;
 
-    final wallet = context.read<WalletProvider>();
+    // ★ เดิมยืนยันแผ่นแล้วส่งเลย — ธุรกรรมจากแอปอื่นต้องผ่านด่าน PIN/สแกนนิ้วเดียวกับหน้าโอน
+    //   ไม่ผ่าน/ยกเลิก = ตอบเหมือนผู้ใช้ปฏิเสธ (ไม่มีอะไรถูกเซ็น)
+    var authed = false;
+    if (approved) {
+      authed = await authorizeTransaction(context, reason: l.t('peer.tx.authReason'));
+      if (!context.mounted) return true;
+    }
 
-    if (!approved) {
+    if (!approved || !authed) {
       await _sendCallback(cbUri, nonce: nonce, error: 'user_rejected');
       await _logSign(
         wallet: wallet,
@@ -560,12 +701,16 @@ class PeerSignService {
     // expectedFrom: ถ้ากระเป๋าถูกสลับระหว่างนี้ WalletService ยกเลิกเอง
     try {
       final txHash = await wallet.sendEvmTransaction(
-        rpcUrl: chain.rpcUrl,
+        rpcUrl: txChain.rpcUrl,
         chainId: chainId,
         toAddress: to,
         value: value > BigInt.zero ? value : null,
         data: data,
+        // เชนไม่มีค่าแก๊ส (TPIX) ส่งที่ราคา 0 เหมือนทุกทางในแอป — ตรงกับ "ไม่มีค่าธรรมเนียม" บนหน้ายืนยัน
+        gasPrice: txChain.isGasless ? BigInt.zero : null,
         expectedFrom: signer.address,
+        // โอนโทเค็นที่รู้จัก = "ส่ง 25 USDT ให้ผู้รับ" ไม่ใช่ "ส่ง 0 BNB ให้สัญญา"
+        historyAs: decoded.historyRow,
       );
       await _sendCallback(cbUri, nonce: nonce, txHash: txHash, address: signer.address);
       await _logSign(
@@ -590,6 +735,58 @@ class PeerSignService {
       );
     }
     return true;
+  }
+
+  /// ข้อความบนหน้ายืนยัน sign-tx: สิ่งที่ทำจริง (อ่านจาก data) ก่อน → ข้อความของแอปที่ขอ → รายละเอียด
+  static String _txPreview(
+    LocaleProvider l,
+    TxDescription described,
+    TxDecoded decoded, {
+    required ChainConfig chain,
+    required BigInt value,
+    required Uint8List? data,
+    required String? summary,
+  }) {
+    final hasData = data != null && data.isNotEmpty;
+    final label = decoded.targetName;
+    final note = summary == null ? '' : _oneLine(summary);
+    return [
+      '═ ${l.t('txr.whatItDoes')} ═',
+      '  ${described.title}',
+      for (final d in described.details) '  $d',
+      '',
+      if (note.isNotEmpty) ...[
+        '═ ${l.t('peer.tx.note')} ═',
+        '  $note',
+        '',
+      ],
+      '═ ${l.t('peer.tx.details')} ═',
+      '  ${l.t('wc.network')}: ${chain.name} (${chain.chainId})',
+      '  ${l.t(hasData ? 'txr.contract' : 'wc.to')}: ${decoded.target}${label == null ? '' : ' ($label)'}',
+      '  ${l.t('wc.value')}: ${Units.format(value, chain.decimals)} ${chain.symbol}',
+      if (hasData)
+        '  ${l.t('txr.function')}: ${decoded.selector ?? '—'} · ${l.t('txr.dataBytes').replaceAll('{n}', '${data.length}')}',
+    ].join('\n');
+  }
+
+  /// summary จากแอปภายนอก → บรรทัดเดียว: ตัดขึ้นบรรทัดใหม่ / ตัวควบคุมทิศทาง / เส้นหัวข้อ ═
+  /// (ไม่งั้นแอปปลอมแทรกหัวข้อ "สิ่งที่ธุรกรรมนี้ทำ" ปลอมลงในหน้ายืนยันได้)
+  /// + ทิ้ง surrogate ที่ขาดคู่ (ตัดที่ 200 หน่วยอาจผ่ากลางอีโมจิ — สตริง UTF-16 เสียทำให้วาดข้อความพัง)
+  /// เช็กเป็นเลข code point (ไม่ใส่ตัวอักษรพวกนี้ลงในซอร์สเอง)
+  static String _oneLine(String raw) {
+    final out = StringBuffer();
+    // runes ให้คู่ surrogate เป็นตัวเดียว (> 0xFFFF) — ที่เหลือในช่วง D800–DFFF คือตัวที่ขาดคู่
+    for (final r in raw.runes) {
+      if (r >= 0xD800 && r <= 0xDFFF) continue;
+      final invisible = (r >= 0x200B && r <= 0x200F) || // zero-width, LRM/RLM
+          (r >= 0x202A && r <= 0x202E) || // bidi embedding/override
+          (r >= 0x2060 && r <= 0x2069) || // word joiner, bidi isolate
+          r == 0xFEFF;
+      if (invisible || r == 0x2550) continue; // 0x2550 = เส้นหัวข้อ ═ ของหน้ายืนยัน
+      final control = r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == 0x2028 || r == 0x2029;
+      out.writeCharCode(control ? 0x20 : r);
+    }
+    return out.toString().replaceAll(RegExp(r' {2,}'), ' ').trim();
   }
 
   // ================================================================
@@ -916,6 +1113,7 @@ class PeerSignService {
       backgroundColor: Colors.transparent,
       builder: (_) => _SignConfirmSheet(
         sourceName: sourceName,
+        claimNote: l.t('peer.tx.claimed').replaceAll('{app}', sourceName),
         message: jsonEncode(typedData),
         preview: lines.join('\n'),
         isThai: isThai,
@@ -1001,6 +1199,7 @@ class PeerSignService {
   }
 
   /// Bottom sheet asking user to confirm/reject the signature
+  /// [tx] = คำขอส่งธุรกรรม (sign-tx): หัวข้อ/คำเตือน/ค่าธรรมเนียม/ช่องติ๊กยืนยัน — null = เซ็นข้อความ
   Future<bool> _showConfirmDialog(
     BuildContext context, {
     required String sourceName,
@@ -1008,6 +1207,7 @@ class PeerSignService {
     required String signerAddress,
     String? signerName,
     bool addressVerified = false,
+    _TxSheetInfo? tx,
   }) async {
     final l = context.read<LocaleProvider>();
     final c = AppColors.of(context);
@@ -1023,6 +1223,7 @@ class PeerSignService {
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => _SignConfirmSheet(
         sourceName: sourceName,
+        claimNote: tx?.claimNote ?? l.t('peer.tx.claimed').replaceAll('{app}', sourceName),
         message: message,
         preview: preview,
         isThai: isThai,
@@ -1032,6 +1233,7 @@ class PeerSignService {
         signerAddress: signerAddress,
         signerName: signerName,
         addressVerified: addressVerified,
+        tx: tx,
       ),
     );
     return result == true;
@@ -1053,8 +1255,47 @@ class PeerSignService {
   }
 }
 
-class _SignConfirmSheet extends StatelessWidget {
+/// ส่วนเพิ่มของหน้ายืนยันเมื่อเป็นคำขอส่งธุรกรรม (sign-tx) — ข้อความแปลแล้วจาก [PeerSignService._tryHandleTx]
+class _TxSheetInfo {
+  /// หัวข้อแทน "X ขอลายเซ็น"
+  final String title;
+
+  /// ใต้หัวข้อ: อ้างว่ามาจากแอปไหน (กระเป๋าตรวจไม่ได้ว่าจริง)
+  final String claimNote;
+
+  final List<String> warnings;
+  final TxRisk risk;
+  final String ackText;
+  final String confirmLabel;
+  final String broadcastNote;
+
+  /// ค่าธรรมเนียมที่ประเมิน (เริ่มก่อนเปิดหน้านี้ — วาดใหม่ไม่ยิง RPC ซ้ำ)
+  final Future<TxFeeQuote> fee;
+
+  /// ข้อความค่าธรรมเนียม — [quote] null = ยังประเมินอยู่
+  final String Function(TxFeeQuote? quote) feeText;
+
+  const _TxSheetInfo({
+    required this.title,
+    required this.claimNote,
+    required this.warnings,
+    required this.risk,
+    required this.ackText,
+    required this.confirmLabel,
+    required this.broadcastNote,
+    required this.fee,
+    required this.feeText,
+  });
+
+  /// เสี่ยงสูง = ปุ่มยืนยันกดได้หลังติ๊ก "ตรวจแล้ว" เท่านั้น
+  bool get needsAck => risk == TxRisk.danger;
+}
+
+class _SignConfirmSheet extends StatefulWidget {
   final String sourceName;
+
+  /// "อ้างว่ามาจาก {app}" — ชื่อแอปมาจาก scheme ของ callback ในลิงก์ แอปไหนในเครื่องก็ใส่ได้
+  final String claimNote;
   final String message;
   final String preview;
   final bool isThai;
@@ -1069,8 +1310,12 @@ class _SignConfirmSheet extends StatelessWidget {
   /// TRADE ระบุที่อยู่มาและตรงกับใบนี้ (false = TRADE รุ่นเก่าไม่ได้ระบุ → เตือนให้ตรวจเอง)
   final bool addressVerified;
 
+  /// คำขอส่งธุรกรรม — null = เซ็นข้อความ (หน้าตาเดิม)
+  final _TxSheetInfo? tx;
+
   const _SignConfirmSheet({
     required this.sourceName,
+    required this.claimNote,
     required this.message,
     required this.preview,
     required this.isThai,
@@ -1080,16 +1325,145 @@ class _SignConfirmSheet extends StatelessWidget {
     required this.signerAddress,
     this.signerName,
     this.addressVerified = false,
+    this.tx,
   });
 
   @override
+  State<_SignConfirmSheet> createState() => _SignConfirmSheetState();
+}
+
+class _SignConfirmSheetState extends State<_SignConfirmSheet> {
+  /// ติ๊ก "ตรวจแล้ว" ของธุรกรรมเสี่ยงสูง — เปิดหน้าใหม่ต้องติ๊กใหม่
+  bool _acked = false;
+
+  /// กันแตะพลาด: ปุ่มยืนยันกดไม่ได้ [peerArmDelay] แรกหลังแผ่นขึ้น
+  /// (แผ่นใหม่ขึ้นตรงที่นิ้วกำลังแตะอยู่ — แตะสองทีรัว ๆ ต้องไม่ยืนยันแผ่นที่ยังไม่ทันอ่าน)
+  bool _armed = false;
+  Timer? _armTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _armTimer = Timer(peerArmDelay, () {
+      if (mounted) setState(() => _armed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _armTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final isThai = widget.isThai;
+    final textColor = widget.textColor;
+    final textSecondary = widget.textSecondary;
+    final sourceName = widget.sourceName;
+    final signerName = widget.signerName;
+    final signerAddress = widget.signerAddress;
+    final addressVerified = widget.addressVerified;
+    final tx = widget.tx;
+    final canConfirm = _armed && (tx == null || !tx.needsAck || _acked);
+    final named = signerName != null && signerName.isNotEmpty ? ' "$signerName"' : '';
+
+    // ── กระเป๋าที่จะเซ็น (ที่อยู่เต็ม ไม่ย่อ) ──
+    final signerBox = Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: (addressVerified ? AppTheme.success : AppTheme.warm)
+            .withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(TpixRadius.sm),
+        border: Border.all(
+          color: (addressVerified ? AppTheme.success : AppTheme.warm)
+              .withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                addressVerified
+                    ? Icons.verified_user_rounded
+                    : Icons.account_balance_wallet_rounded,
+                size: 16,
+                color: addressVerified ? AppTheme.success : AppTheme.warm,
+              ),
+              const SizedBox(width: TpixGap.sm),
+              Expanded(
+                child: Text(
+                  isThai ? 'เซ็นด้วยกระเป๋า$named' : 'Signing with wallet$named',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: textColor),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: TpixGap.xs),
+          SelectableText(
+            signerAddress,
+            style: TextStyle(
+                fontSize: 13, fontFamily: 'monospace', color: textColor),
+          ),
+          if (!addressVerified) ...[
+            const SizedBox(height: TpixGap.xs),
+            Text(
+              isThai
+                  ? '$sourceName ไม่ได้ระบุกระเป๋ามา — ตรวจให้แน่ใจว่าตรงกับกระเป๋าที่เชื่อมไว้'
+                  : '$sourceName did not say which wallet — make sure this is the linked one',
+              style: const TextStyle(fontSize: 11, color: AppTheme.warm),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    // แอปที่ "อ้างว่า" ขอ — กระเป๋าตรวจไม่ได้ (ทุกชนิดคำขอ ไม่ใช่แค่ sign-tx)
+    final claimRow = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.warm),
+        const SizedBox(width: TpixGap.xs),
+        Expanded(
+          child: Text(
+            widget.claimNote,
+            style: TextStyle(fontSize: 12, height: 1.45, color: textColor),
+          ),
+        ),
+      ],
+    );
+
+    final previewText = SelectableText(
+      widget.preview,
+      style: TextStyle(
+        fontSize: 13,
+        height: 1.5,
+        color: textColor,
+        fontFamily: 'monospace',
+      ),
+    );
+    Widget previewBox(Widget child) => Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: textSecondary.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(TpixRadius.sm),
+            border: Border.all(
+                color: textSecondary.withValues(alpha: 0.15)),
+          ),
+          child: child,
+        );
+
     return Container(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.8,
       ),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: widget.bgColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(TpixRadius.lg)),
       ),
       padding: EdgeInsets.only(
@@ -1122,15 +1496,14 @@ class _SignConfirmSheet extends StatelessWidget {
                   color: AppTheme.accent.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(TpixRadius.sm),
                 ),
-                child: const Icon(Icons.draw_rounded,
+                child: Icon(tx == null ? Icons.draw_rounded : Icons.receipt_long_rounded,
                     color: AppTheme.accent, size: 20),
               ),
               const SizedBox(width: TpixGap.md),
               Expanded(
                 child: Text(
-                  isThai
-                      ? '$sourceName ขอลายเซ็น'
-                      : '$sourceName requests signature',
+                  // ไม่ขึ้น "TPIX Trade ขอ…" เป็นหัวข้อ — ชื่อนั้นมาจากลิงก์ ปลอมได้ (บอกใต้หัวข้อว่า "อ้างว่ามาจาก")
+                  tx?.title ?? (isThai ? 'คำขอเซ็นข้อความ' : 'Signature request'),
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -1141,92 +1514,64 @@ class _SignConfirmSheet extends StatelessWidget {
             ],
           ),
           const SizedBox(height: TpixGap.md),
-          Text(
-            isThai
-                ? 'ตรวจข้อความก่อนเซ็น — อย่าเซ็นถ้าไม่แน่ใจ'
-                : 'Review the message before signing — do not sign if unsure',
-            style: TextStyle(fontSize: 12, color: textSecondary),
-          ),
-          const SizedBox(height: TpixGap.md),
-          // ── กระเป๋าที่จะเซ็น (ที่อยู่เต็ม ไม่ย่อ) ──
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: (addressVerified ? AppTheme.success : AppTheme.warm)
-                  .withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(TpixRadius.sm),
-              border: Border.all(
-                color: (addressVerified ? AppTheme.success : AppTheme.warm)
-                    .withValues(alpha: 0.35),
-              ),
+          if (tx == null) ...[
+            claimRow,
+            const SizedBox(height: TpixGap.sm),
+            Text(
+              isThai
+                  ? 'ตรวจข้อความก่อนเซ็น — อย่าเซ็นถ้าไม่แน่ใจ'
+                  : 'Review the message before signing — do not sign if unsure',
+              style: TextStyle(fontSize: 12, color: textSecondary),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+            const SizedBox(height: TpixGap.md),
+            signerBox,
+            const SizedBox(height: TpixGap.lg),
+            Flexible(child: previewBox(SingleChildScrollView(child: previewText))),
+          ] else
+            // ธุรกรรม: เลื่อนทั้งก้อน (คำเตือน/ค่าธรรมเนียม/ช่องติ๊กต้องไม่ถูกเบียดหายบนจอเล็ก) — ปุ่มอยู่ล่างเสมอ
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(
-                      addressVerified
-                          ? Icons.verified_user_rounded
-                          : Icons.account_balance_wallet_rounded,
-                      size: 16,
-                      color: addressVerified ? AppTheme.success : AppTheme.warm,
+                    claimRow,
+                    const SizedBox(height: TpixGap.md),
+                    signerBox,
+                    if (tx.warnings.isNotEmpty) ...[
+                      const SizedBox(height: TpixGap.md),
+                      TxWarningsBox(warnings: tx.warnings, danger: tx.risk == TxRisk.danger),
+                    ],
+                    const SizedBox(height: TpixGap.md),
+                    previewBox(previewText),
+                    const SizedBox(height: TpixGap.sm),
+                    FutureBuilder<TxFeeQuote>(
+                      future: tx.fee,
+                      builder: (_, snap) {
+                        final problem = snap.data?.isProblem ?? false;
+                        return Text(
+                          tx.feeText(snap.data),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: problem ? AppTheme.danger : textSecondary,
+                            fontWeight: problem ? FontWeight.w600 : FontWeight.w400,
+                          ),
+                        );
+                      },
                     ),
-                    const SizedBox(width: TpixGap.sm),
-                    Expanded(
-                      child: Text(
-                        isThai
-                            ? 'เซ็นด้วยกระเป๋า${signerName != null && signerName!.isNotEmpty ? ' "$signerName"' : ''}'
-                            : 'Signing with wallet${signerName != null && signerName!.isNotEmpty ? ' "$signerName"' : ''}',
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: textColor),
+                    const SizedBox(height: TpixGap.xs),
+                    Text('⚠ ${tx.broadcastNote}', style: TextStyle(fontSize: 12, color: textSecondary)),
+                    if (tx.needsAck) ...[
+                      const SizedBox(height: TpixGap.sm),
+                      BridgeAckTile(
+                        value: _acked,
+                        onChanged: (v) => setState(() => _acked = v),
+                        text: tx.ackText,
                       ),
-                    ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: TpixGap.xs),
-                SelectableText(
-                  signerAddress,
-                  style: TextStyle(
-                      fontSize: 13, fontFamily: 'monospace', color: textColor),
-                ),
-                if (!addressVerified) ...[
-                  const SizedBox(height: TpixGap.xs),
-                  Text(
-                    isThai
-                        ? '$sourceName ไม่ได้ระบุกระเป๋ามา — ตรวจให้แน่ใจว่าตรงกับกระเป๋าที่เชื่อมไว้'
-                        : '$sourceName did not say which wallet — make sure this is the linked one',
-                    style: const TextStyle(fontSize: 11, color: AppTheme.warm),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: TpixGap.lg),
-          Flexible(
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: textSecondary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(TpixRadius.sm),
-                border: Border.all(
-                    color: textSecondary.withValues(alpha: 0.15)),
-              ),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  preview,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.5,
-                    color: textColor,
-                    fontFamily: 'monospace',
-                  ),
-                ),
               ),
             ),
-          ),
           const SizedBox(height: TpixGap.xl),
           Row(
             children: [
@@ -1253,16 +1598,18 @@ class _SignConfirmSheet extends StatelessWidget {
               const SizedBox(width: TpixGap.md),
               Expanded(
                 child: ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  // ธุรกรรมเสี่ยงสูง = กดได้หลังติ๊ก "ตรวจแล้ว"
+                  onPressed: canConfirm ? () => Navigator.pop(context, true) : null,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.accent,
+                    disabledBackgroundColor: AppTheme.accent.withValues(alpha: 0.35),
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(TpixRadius.sm),
                     ),
                   ),
                   child: Text(
-                    isThai ? 'เซ็นชื่อ' : 'Sign',
+                    tx?.confirmLabel ?? (isThai ? 'เซ็นชื่อ' : 'Sign'),
                     style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,

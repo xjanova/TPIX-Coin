@@ -23,7 +23,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
                 padding: EdgeInsets.fromLTRB(24, math.max(52.0, pad.top + 8), 24, 14),
                 child: ObsidianPageHeader(
                   title: l.t('obs.token.title'),
-                  subtitle: l.t('obs.token.subtitle'),
+                  subtitle: l.t('obs.token.subtitleChain').replaceAll('{chain}', _chain.name),
                   backLabel: l.t('obs.back'),
                   trailing: ObsidianHeaderTile(asset: ObsidianIcons.qr, label: l.t('obs.token.scan'), onTap: _scanQR),
                 ),
@@ -69,6 +69,16 @@ extension _AddTokenObsidian on _AddTokenScreenState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Text(l.t('token.chainLabel'), style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
+          const SizedBox(height: 8),
+          _chainSelector(
+            accent: ObsidianColors.cyan,
+            text: ObsidianColors.text,
+            muted: ObsidianColors.textMuted,
+            border: ObsidianColors.textMuted.withValues(alpha: 0.25),
+            font: (s) => st.ui(fontSize: s.fontSize, fontWeight: s.fontWeight ?? FontWeight.w500, color: s.color),
+          ),
+          const SizedBox(height: 14),
           Text(l.t('token.contractAddress'), style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
           const SizedBox(height: 8),
           ObsidianTextField(
@@ -79,10 +89,22 @@ extension _AddTokenObsidian on _AddTokenScreenState {
             fontFamilyFallback: _AddTokenScreenState.thaiFontFallback,
             onChanged: _onInputChanged,
             onSubmitted: (_) => _search(),
-            suffix: IconButton(
-              tooltip: l.t('obs.token.paste'),
-              onPressed: _pasteFromClipboard,
-              icon: const Icon(Icons.content_paste_rounded, size: 19, color: ObsidianColors.textMuted),
+            // สแกน QR อยู่ในช่องที่อยู่เลย (ข้างปุ่มวาง) — ไม่ต้องไปหาที่หัวจอ
+            suffix: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  key: const ValueKey('obs-token-scan'),
+                  tooltip: l.t('obs.token.scan'),
+                  onPressed: _scanQR,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 20, color: ObsidianColors.cyan),
+                ),
+                IconButton(
+                  tooltip: l.t('obs.token.paste'),
+                  onPressed: _pasteFromClipboard,
+                  icon: const Icon(Icons.content_paste_rounded, size: 19, color: ObsidianColors.textMuted),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -169,7 +191,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
           _obsTrustPill(
             icon: Icons.verified,
             label: l.t('token.verified'),
-            hint: l.t('token.verifiedHint'),
+            hint: l.t(_verifiedHintKey),
             color: ObsidianColors.success,
             soft: ObsidianColors.successSoft,
           ),
@@ -279,7 +301,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
           ObsidianNotice(
             tone: ObsidianTone.warning,
             title: l.t('token.unverifiedTitle'),
-            lines: [l.t('token.unverifiedBody'), if (!trust.listAvailable) l.t('token.listUnavailable')],
+            lines: [l.t(_unverifiedBodyKey), if (!trust.listAvailable) l.t('token.listUnavailable')],
           ),
         ];
       case TokenTrust.lookalike:
@@ -299,7 +321,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
   Widget _obsVerifiedList(WalletProvider wallet, LocaleProvider l) {
     final st = ObsidianStyle.of(context);
     final entries = _pickerEntries();
-    final added = _AddTokenScreenState._addedKeys(wallet);
+    final added = _addedKeys(wallet);
     final shown = entries.take(_AddTokenScreenState._pickerLimit).toList();
     return ObsidianPanel(
       surface: ObsidianCards.details,
@@ -313,7 +335,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  l.t('token.listTitle'),
+                  _listTitle(l),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: st.ui(fontSize: 14.5, fontWeight: FontWeight.w600, color: ObsidianColors.text),
@@ -323,20 +345,32 @@ extension _AddTokenObsidian on _AddTokenScreenState {
           ),
           Padding(
             padding: const EdgeInsets.only(left: 34),
-            child: Text(l.t('token.listSubtitle'), style: st.ui(fontSize: 12, color: ObsidianColors.textMuted)),
+            child: Text(_listSubtitle(l), style: st.ui(fontSize: 12, color: ObsidianColors.textMuted)),
           ),
           const SizedBox(height: 6),
+          if (_publicStatusText(l) case final status?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  Expanded(child: Text(status, style: st.ui(fontSize: 11.5, color: ObsidianColors.textMuted))),
+                  if (!_publicLoading)
+                    TextButton(
+                      key: const ValueKey('public-retry'),
+                      onPressed: _retryExplorer,
+                      child: Text(l.t('token.retry'), style: st.ui(fontSize: 12, color: ObsidianColors.cyan)),
+                    ),
+                ],
+              ),
+            ),
           // ไม่มีชุดที่ใช้ได้: กำลังโหลด (ครั้งแรก) หรือโหลดไม่ได้ → บอก + ลองใหม่ (ไม่ใช่รายการว่างเฉยๆ)
-          if (!_AddTokenScreenState._pickerReady)
+          if (!_pickerReady)
             _obsExplorerStatus(l, st)
           else ...[
             if (shown.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  l.t(_query.isEmpty || _pickerEntries(all: true).isEmpty ? 'token.explorerEmpty' : 'token.listNoMatch'),
-                  style: st.ui(fontSize: 12.5, color: ObsidianColors.textMuted),
-                ),
+                child: Text(_listEmptyText(l), style: st.ui(fontSize: 12.5, color: ObsidianColors.textMuted)),
               ),
             for (final t in shown) _obsPickerRow(t, added.contains(t.key), l, st),
             if (entries.length > shown.length)
@@ -347,7 +381,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
                   style: st.ui(fontSize: 11.5, color: ObsidianColors.textMuted),
                 ),
               ),
-            if (_AddTokenScreenState._listStale) _obsStaleNote(l, st),
+            if (_listStale) _obsStaleNote(l, st),
           ],
         ],
       ),
@@ -403,7 +437,7 @@ extension _AddTokenObsidian on _AddTokenScreenState {
             ),
             SizedBox(
               height: 32,
-              child: _explorerLoading
+              child: (_onTpix ? _explorerLoading : _publicLoading)
                   ? const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 12),
                       child: Center(

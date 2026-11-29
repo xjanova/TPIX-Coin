@@ -344,8 +344,15 @@ extension _ObsidianHome on _HomeScreenState {
     Color? subColor;
 
     // มูลค่ารวมบนเชนนี้ (เหรียญหลัก + โทเค็นที่รู้ราคา) เป็นสกุลเงินที่ตั้งไว้ (ค่าเริ่มต้นบาท)
+    // บรรทัดเล็กใต้ยอด — ขึ้นต้นว่า "เชนนี้" ไม่ให้สับสนกับมูลค่าทั้งกระเป๋าตัวใหญ่ด้านล่าง
     final total = wallet.toFiat(wallet.chainValueUsd(chain.chainId));
-    final totalText = total == null ? null : '≈ ${wallet.formatFiat(total)}';
+    final totalText = total == null ? null : '${l.t('obs.onThisChain')} ≈ ${wallet.formatFiat(total)}';
+
+    // มูลค่าเหรียญทั้งกระเป๋า (ทุกเชน) — ยังรู้ไม่ครบทุกเชน = "≥" (อย่างน้อยเท่านี้) ไม่ใช่ "≈"
+    final whole = wallet.walletValueUsd;
+    final wholeFiat = whole == null ? null : wallet.toFiat(whole.usd);
+    final wholeText =
+        wholeFiat == null ? null : '${whole!.complete ? '≈' : '≥'} ${wallet.formatFiat(wholeFiat)}';
 
     if (chain.chainId == TpixChain.chainId) {
       amount = wallet.hasBalance ? _obsAmount(wallet.balance) : '—';
@@ -381,6 +388,8 @@ extension _ObsidianHome on _HomeScreenState {
       unit: chain.symbol,
       subline: sub,
       sublineColor: subColor,
+      walletValueLabel: l.t('obs.walletValue'),
+      walletValue: wholeText,
       address: _obsShortAddress(wallet.address),
       gasText: chain.isGasless
           ? l.t('obs.gasFree')
@@ -737,20 +746,33 @@ extension _ObsidianHome on _HomeScreenState {
             ],
           ),
           const SizedBox(height: 6),
-          for (final tx in recent) _obsTxRow(tx, st),
+          for (final tx in recent)
+            _obsTxRow(tx, st, l, unverified: isUnverifiedTokenTx(tx, userTokens: wallet.tokens)),
         ],
       ),
     );
   }
 
-  Widget _obsTxRow(TxRecord tx, ObsidianStyle st) {
+  Widget _obsTxRow(TxRecord tx, ObsidianStyle st, LocaleProvider l, {bool unverified = false}) {
     final sent = tx.direction == 'sent';
+    // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "−0 BNB"
+    final call = isContractCallTx(tx);
+    // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" และไม่ยืมโลโก้ตามชื่อ (ชื่อ "USDT" ปลอมได้)
     final color = tx.status == 'failed'
         ? ObsidianColors.textMuted
-        : sent
-            ? ObsidianColors.dangerSoft
-            : ObsidianColors.successSoft;
-    final logo = ObsidianLogos.forSymbol(tx.symbol);
+        : unverified || call
+            ? ObsidianColors.textSec
+            : sent
+                ? ObsidianColors.dangerSoft
+                : ObsidianColors.successSoft;
+    final logo = unverified ? null : ObsidianLogos.forSymbol(tx.symbol);
+    final amountText = Text(
+      call
+          ? l.t('tx.contractCall')
+          : '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${activityTokenLabel(tx, unverified: unverified)}',
+      textAlign: TextAlign.end,
+      style: st.number(fontSize: 14, fontWeight: FontWeight.w600, color: color),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -777,11 +799,19 @@ extension _ObsidianHome on _HomeScreenState {
                     height: 16,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: sent ? ObsidianColors.danger : ObsidianColors.success,
+                      color: unverified || call
+                          ? ObsidianColors.textMuted
+                          : sent
+                              ? ObsidianColors.danger
+                              : ObsidianColors.success,
                       border: Border.all(color: ObsidianColors.ground, width: 1.5),
                     ),
                     child: Icon(
-                      sent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                      call
+                          ? Icons.link_rounded
+                          : sent
+                              ? Icons.arrow_upward_rounded
+                              : Icons.arrow_downward_rounded,
                       color: Colors.white,
                       size: 10,
                     ),
@@ -792,17 +822,27 @@ extension _ObsidianHome on _HomeScreenState {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              sent ? tx.shortTo : tx.shortFrom,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: st.mono(fontSize: 13, color: ObsidianColors.textSec),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  sent ? tx.shortTo : tx.shortFrom,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: st.mono(fontSize: 13, color: ObsidianColors.textSec),
+                ),
+                if (unverified)
+                  Text(
+                    l.t('tx.unverifiedTag'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: st.ui(fontSize: 11, color: ObsidianColors.textMuted),
+                  ),
+              ],
             ),
           ),
-          Text(
-            '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${tx.symbol}',
-            style: st.number(fontSize: 14, fontWeight: FontWeight.w600, color: color),
-          ),
+          // จำนวน + ที่อยู่สัญญาของโทเค็นไม่รู้จักยาวกว่าปกติ → จำกัดความกว้าง ขึ้นบรรทัดใหม่แทนล้นขอบ
+          if (unverified) Flexible(child: amountText) else amountText,
         ],
       ),
     );

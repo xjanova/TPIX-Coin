@@ -119,7 +119,8 @@ extension _SwapObsidian on _SwapScreenState {
   TokenDef? get _obsTokenOut => _isTpix ? _tpix.to : _tokenOut;
 
   /// ยอดฝั่งจ่าย — null = อ่านไม่ได้ (แท็บ TPIX ไม่เดาเป็น 0)
-  BigInt? get _obsBalanceIn => _isTpix ? _tpix.balanceIn : _balanceIn;
+  /// เชนอื่น: ยอดของเชน+เหรียญก่อนหน้า (ยังโหลดใหม่ไม่เสร็จ/โหลดพลาด) = null เหมือนกัน
+  BigInt? get _obsBalanceIn => _isTpix ? _tpix.balanceIn : (_balanceKnown ? _balanceIn : null);
 
   /// จำนวนที่จะได้รับตามราคาล่าสุด — แท็บ TPIX: ตัวควบคุมล้าง quote ทุกครั้งที่อินพุตเปลี่ยน
   /// (ตัวเลขที่เห็นจึงเป็นของจำนวน/เหรียญปัจจุบันเสมอ)
@@ -374,8 +375,7 @@ extension _SwapObsidian on _SwapScreenState {
 
   /// เต็มยอด — เชนที่มีค่าแก๊สกันไว้ส่วนหนึ่ง · เชน TPIX ไม่มีค่าแก๊ส ใช้ได้ทั้งยอดแบบตรงตัว
   void _obsMax() {
-    if (!_isTpix) return _obsApplyAmount(_maxAmountText());
-    final text = _tpix.maxAmountText;
+    final text = _isTpix ? _tpix.maxAmountText : _maxAmountText();
     if (text != null) _obsApplyAmount(text);
   }
 
@@ -624,9 +624,12 @@ extension _SwapObsidian on _SwapScreenState {
     final amountIn = _obsAmountIn ?? BigInt.zero;
     final hasAmount = amountIn > BigInt.zero;
     final hasQuote = _quoteAmount != null && _quoteAmount! > BigInt.zero;
-    final hasSufficientBalance = amountIn <= _balanceIn && hasAmount;
+    // ยังไม่รู้ยอดของเชน+เหรียญนี้ → ไม่ขึ้นว่า "ยอดไม่พอ" (ยังไม่รู้จริง) แต่ปุ่มปิดจนกว่ายอดมา
+    final balanceKnown = _balanceKnown;
+    final hasSufficientBalance = !balanceKnown || (amountIn <= _balanceIn && hasAmount);
     // ยอด/allowance ของเหรียญที่เพิ่งเลือกยังโหลดไม่เสร็จ = ยังเชื่อค่าไม่ได้ (กันแลกเกินยอด/อนุมัติซ้ำเสียค่าแก๊ส)
-    final canSwap = hasAmount && hasQuote && hasSufficientBalance && !_busy && !_isQuoting && !_loadingBalance;
+    final canSwap =
+        hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
 
     String label;
     VoidCallback? onPressed;
@@ -639,7 +642,7 @@ extension _SwapObsidian on _SwapScreenState {
       label = l.t('swap.insufficient');
     } else if (_needsApproval) {
       label = _isApproving ? l.t('swap.approving') : l.t('obs.swap.approveCta').replaceAll('{symbol}', tokenIn.symbol);
-      onPressed = _busy || _loadingBalance ? null : _approve;
+      onPressed = _busy || _loadingBalance || !balanceKnown ? null : _approve;
       loading = _isApproving;
     } else {
       label = _isSwapping

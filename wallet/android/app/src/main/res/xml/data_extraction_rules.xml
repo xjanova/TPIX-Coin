@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12+ : ไม่สำรองขึ้นคลาวด์ และไม่ย้ายข้อมูลแอปตอนย้ายเครื่อง (device-to-device)
+
+    flutter_secure_storage เข้ารหัสด้วยกุญแจใน Android Keystore ซึ่งไม่ย้ายตามไปเครื่องใหม่
+    ถ้ากู้ไฟล์ข้อมูลกลับมา แอปอ่านที่เก็บกุญแจไม่ได้และค้างที่หน้าเปิดแอป
+    ย้ายเครื่อง = นำเข้า 12 คำใหม่ (ทางเดียวที่กู้กระเป๋าได้จริงอยู่แล้ว)
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

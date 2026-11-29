@@ -48,6 +48,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/tx_record.dart';
 import '../services/identity_service.dart';
+import '../utils/activity_feed.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../utils/eip681.dart';
 
@@ -1063,14 +1064,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ],
                 ),
-                const SizedBox(height: TpixGap.sm),
-                Text(
-                  // ไม่รู้ราคาหรือยอด = ไม่เดามูลค่า
-                  wallet.portfolioValueUSD != null
-                      ? '≈ \$${wallet.portfolioValueUSD!.toStringAsFixed(2)} USD'
-                      : '≈ — USD',
-                  style: TextStyle(fontSize: 14, color: c.textMuted),
-                ),
+                const SizedBox(height: TpixGap.md),
+                // มูลค่าเหรียญทั้งกระเป๋า (ทุกเชน) เป็นสกุลเงินที่ตั้งไว้ — ป้ายบอกชัด + ตัวเลขใหญ่
+                // ไม่รู้ราคาหรือยอด = "—" ไม่เดามูลค่า · รู้ไม่ครบทุกเชน = "≥"
+                Text(l.t('obs.walletValue'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.textMuted)),
+                const SizedBox(height: 2),
+                Builder(builder: (_) {
+                  final whole = wallet.walletValueUsd;
+                  final fiat = whole == null ? null : wallet.toFiat(whole.usd);
+                  return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      fiat == null ? '—' : '${whole!.complete ? '≈' : '≥'} ${wallet.formatFiat(fiat)}',
+                      maxLines: 1,
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: Colors.white, height: 1.1),
+                    ),
+                  );
+                }),
                 // ดึงยอดรอบล่าสุดไม่สำเร็จ — บอกตรงๆ ว่าเป็นยอดเก่า / ยังไม่มียอด
                 // (ไม่โชว์ระหว่างโหลดครั้งแรก กันข้อความกะพริบ — รอให้ล้มจริงก่อน)
                 if (wallet.isBalanceStale)
@@ -1575,9 +1586,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           const SizedBox(height: TpixGap.md),
           ...recent.map((tx) {
             final isSent = tx.direction == 'sent';
-            final color = isSent ? AppTheme.danger : AppTheme.success;
-            final icon = isSent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
+            // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" — ชื่อเหรียญปลอมได้
+            final unverified = isUnverifiedTokenTx(tx, userTokens: wallet.tokens);
+            // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "-0.00 BNB"
+            final call = isContractCallTx(tx);
+            final color = unverified || call ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
+            final icon = call
+                ? Icons.link_rounded
+                : isSent
+                    ? Icons.arrow_upward_rounded
+                    : Icons.arrow_downward_rounded;
             final sign = isSent ? '-' : '+';
+            final amountText = Text(
+              call
+                  ? l.t('tx.contractCall')
+                  : '$sign${tx.amount.toStringAsFixed(2)} ${activityTokenLabel(tx, unverified: unverified)}',
+              textAlign: TextAlign.end,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
+            );
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
@@ -1619,15 +1645,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                   const SizedBox(width: TpixGap.md),
                   Expanded(
-                    child: Text(
-                      isSent ? tx.shortTo : tx.shortFrom,
-                      style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary, fontFamily: 'monospace'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isSent ? tx.shortTo : tx.shortFrom,
+                          style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary, fontFamily: 'monospace'),
+                        ),
+                        if (unverified)
+                          Text(
+                            l.t('tx.unverifiedTag'),
+                            style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic),
+                          ),
+                      ],
                     ),
                   ),
-                  Text(
-                    '$sign${tx.amount.toStringAsFixed(2)} ${tx.symbol}',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
-                  ),
+                  // จำนวน + ที่อยู่สัญญาของโทเค็นไม่รู้จักยาวกว่าปกติ → จำกัดความกว้าง ขึ้นบรรทัดใหม่แทนล้นขอบ
+                  if (unverified) Flexible(child: amountText) else amountText,
                 ],
               ),
             );

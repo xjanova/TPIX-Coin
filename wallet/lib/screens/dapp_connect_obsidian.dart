@@ -155,17 +155,31 @@ extension _DAppObsidian on _DAppConnectScreenState {
     );
   }
 
+  /// ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
+  /// ใช้ทั้งการ์ดขอเชื่อมต่อและการ์ดคำขอเซ็น ([keyPrefix] แยกกันให้เทสต์หาเจอ)
+  Widget _obsOriginNotice(LocaleProvider l, WcOrigin origin, {String keyPrefix = 'wc-origin'}) => ObsidianNotice(
+        key: ValueKey(origin.isDanger ? '$keyPrefix-warning' : '$keyPrefix-${origin.level.name}'),
+        tone: origin.isDanger
+            ? ObsidianTone.danger
+            : origin.level == WcOriginLevel.verified
+                ? ObsidianTone.success
+                : ObsidianTone.info,
+        icon: origin.isDanger
+            ? Icons.gpp_bad_rounded
+            : origin.level == WcOriginLevel.verified
+                ? Icons.verified_rounded
+                : Icons.help_outline_rounded,
+        lines: [_originText(l, origin)],
+        emphasizeFirst: origin.isDanger,
+      );
+
   Widget _obsDappIcon(String? url, double size) {
     final placeholder = SizedBox(
       width: size,
       height: size,
       child: Icon3D(ObsidianIcons.link, size: size),
     );
-    if (url == null || url.isEmpty) return placeholder;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size * 0.28),
-      child: Image.network(url, width: size, height: size, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder),
-    );
+    return DappIcon(url: url, size: size, radius: size * 0.28, placeholder: placeholder);
   }
 
   /// แตะเพื่อปิดข้อความ
@@ -231,22 +245,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
             style: st.mono(fontSize: 12.5, color: ObsidianColors.cyan),
           ),
           const SizedBox(height: 12),
-          // ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
-          ObsidianNotice(
-            key: ValueKey(origin.isDanger ? 'wc-origin-warning' : 'wc-origin-${origin.level.name}'),
-            tone: origin.isDanger
-                ? ObsidianTone.danger
-                : origin.level == WcOriginLevel.verified
-                    ? ObsidianTone.success
-                    : ObsidianTone.info,
-            icon: origin.isDanger
-                ? Icons.gpp_bad_rounded
-                : origin.level == WcOriginLevel.verified
-                    ? Icons.verified_rounded
-                    : Icons.help_outline_rounded,
-            lines: [_originText(l, origin)],
-            emphasizeFirst: origin.isDanger,
-          ),
+          _obsOriginNotice(l, origin),
           const SizedBox(height: 10),
           Text(
             l.t('wc.wantsToConnect'),
@@ -270,12 +269,25 @@ extension _DAppObsidian on _DAppConnectScreenState {
   Widget _obsRequest(LocaleProvider l, WalletConnectService wc) {
     final st = ObsidianStyle.of(context);
     final request = wc.pendingRequest!;
+    _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
-    final from = _requestFrom(l, wc);
+    final origin = wc.pendingRequestOrigin;
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
+    final tx = _txDescription(l, view);
+    final danger = tx?.risk == TxRisk.danger;
+    final needsAck = _needsAck(view);
+    final acked = _isAcked(request.id, view);
+    final fee = wc.pendingFeeQuote;
+    final chain = view.chain;
+    final body = _requestBody(l, view, tx);
+    final bodyStyle = st.mono(fontSize: 12, color: ObsidianColors.textSoft, height: 1.5);
+    final hint = tx == null ? _messageHint(l, request.id, body) : null;
+    final unread = _messageUnread(request.id, tx);
+    final signWith = _signWithText(l, view);
+    final armed = _armed(request.id);
     return ObsidianPanel(
-      surface: ObsidianCards.tinted(ObsidianColors.orange, radius: 22),
+      surface: ObsidianCards.tinted(danger ? ObsidianColors.danger : ObsidianColors.orange, radius: 22),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -292,23 +304,91 @@ extension _DAppObsidian on _DAppConnectScreenState {
               ),
             ],
           ),
-          if (from != null) ...[
+          if (origin != null) ...[
+            const SizedBox(height: 8),
+            _obsOriginNotice(l, origin, keyPrefix: 'wc-req-origin'),
+          ],
+          if (signWith != null) ...[
             const SizedBox(height: 4),
-            Text(from, style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
+            Text(
+              signWith,
+              key: const ValueKey('wc-sign-with'),
+              style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec),
+            ),
+          ],
+          // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
+          if (tx != null) ...[
+            const SizedBox(height: 10),
+            Text(l.t('txr.whatItDoes'), style: st.ui(fontSize: 11.5, color: ObsidianColors.textMuted)),
+            const SizedBox(height: 3),
+            Text(
+              tx.title,
+              key: const ValueKey('wc-tx-action'),
+              style: st.ui(
+                fontSize: 15,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: danger ? ObsidianColors.dangerSoft : ObsidianColors.text,
+              ),
+            ),
           ],
           const SizedBox(height: 10),
           CustomPaint(
             painter: ObsidianSurfacePainter(ObsidianSurface.field.copyWith(radius: 14)),
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: Text(
-                _requestBody(l, view),
-                maxLines: 10,
-                overflow: TextOverflow.ellipsis,
-                style: st.mono(fontSize: 12, color: ObsidianColors.textSoft, height: 1.5),
-              ),
+              // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็น = ครบในกล่องเลื่อน
+              child: tx == null ? _messageBox(request.id, body, bodyStyle) : Text(body, style: bodyStyle),
             ),
           ),
+          if (hint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              hint,
+              key: const ValueKey('wc-msg-hint'),
+              style: st.ui(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: unread ? ObsidianColors.orange : ObsidianColors.textMuted,
+              ),
+            ),
+          ],
+          if (tx != null && tx.warnings.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ObsidianNotice(
+              key: const ValueKey('wc-tx-warnings'),
+              tone: danger ? ObsidianTone.danger : ObsidianTone.warning,
+              icon: Icons.warning_amber_rounded,
+              lines: tx.warnings,
+              emphasizeFirst: danger,
+            ),
+          ],
+          if (fee != null && chain != null) ...[
+            const SizedBox(height: 10),
+            _feeLine(
+              l,
+              fee,
+              chain,
+              (text, problem) => Text(
+                text,
+                key: const ValueKey('wc-tx-fee'),
+                style: st.ui(
+                  fontSize: 12.5,
+                  fontWeight: problem ? FontWeight.w600 : FontWeight.w400,
+                  color: problem ? ObsidianColors.dangerSoft : ObsidianColors.textSec,
+                ),
+              ),
+            ),
+          ],
+          if (needsAck) ...[
+            const SizedBox(height: 8),
+            ObsidianCheckTile(
+              key: const ValueKey('wc-tx-ack'),
+              value: acked,
+              onChanged: locked ? null : (v) => _setAck(v ? _ackKey(request.id, view) : null),
+              text: l.t('txr.ack'),
+            ),
+          ],
           if (more > 0) ...[
             const SizedBox(height: 8),
             Text(
@@ -333,7 +413,10 @@ extension _DAppObsidian on _DAppConnectScreenState {
                   label: l.t('wc.confirm'),
                   height: 52,
                   loading: _action == 'approveRequest',
-                  onPressed: locked ? null : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
+                  onPressed: locked || (needsAck && !acked) || unread || !armed
+                      ? null
+                      : () => _approveRequest(wc, request, request.id, request.method),
                 ),
               ),
             ],

@@ -1,5 +1,6 @@
 package com.xmanstudio.tpix_wallet
 
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -14,6 +15,27 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "moveToBack" -> result.success(moveTaskToBack(true))
+                    else -> result.notImplemented()
+                }
+            }
+
+        // หน้าที่แสดง/รับ 12 คำหรือกุญแจ (หน้าสำรอง / หน้านำเข้า) เปิด FLAG_SECURE ไว้:
+        // ระบบไม่ยอมให้แคปจอ/อัดจอ (ได้ภาพดำ) และภาพย่อใน recents เป็นจอว่าง
+        // ฝั่ง Dart: lib/utils/secure_screen.dart (นับจำนวนหน้าลับ ปิดเมื่อหน้าสุดท้ายออก)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tpix_wallet/secure_screen")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setSecure" -> {
+                        val enabled = call.argument<Boolean>("enabled") == true
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            }
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }

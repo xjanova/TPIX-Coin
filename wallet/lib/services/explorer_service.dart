@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/tx_record.dart';
+import 'token_list_service.dart';
 
 class ExplorerService {
   ExplorerService._();
@@ -92,9 +93,14 @@ class ExplorerService {
     final me = address.toLowerCase();
     final byHash = <String, TxRecord>{};
 
+    // hash ของธุรกรรมที่กระเป๋านี้เป็นคนส่งเอง (from = เรา)
+    final mySent = <String>{};
     for (final item in _items(transactions)) {
       final rec = _fromTransaction(item, me);
-      if (rec != null) byHash[rec.txHash.toLowerCase()] = rec;
+      if (rec == null) continue;
+      final key = rec.txHash.toLowerCase();
+      byHash[key] = rec;
+      if (rec.fromAddress.toLowerCase() == me) mySent.add(key);
     }
 
     // ฝั่งโทเค็น: ถ้าหนึ่ง hash มีหลายการโอน (เช่นสวอป) เลือกขาที่เราเป็นคนส่งก่อน
@@ -103,6 +109,10 @@ class ExplorerService {
       final rec = _fromTokenTransfer(item, me);
       if (rec == null) continue;
       final key = rec.txHash.toLowerCase();
+      // โอน 0 เหรียญที่เราไม่ได้ส่งเอง = สแปม "วางยาที่อยู่" (address poisoning)
+      // TPIX Chain ไม่มีค่าแก๊ส ใครก็เรียก transferFrom(เรา → ที่อยู่หน้าตาคล้าย, 0) ได้ฟรี
+      // ถ้าโชว์ จะกลายเป็นแถว "ส่ง" ปลอมที่ผู้ใช้อาจคัดลอกที่อยู่ไปใช้ต่อ → ตัดทิ้ง
+      if (BigInt.parse(rec.value) == BigInt.zero && !mySent.contains(key)) continue;
       final existing = tokenByHash[key];
       if (existing == null || (existing.direction != 'sent' && rec.direction == 'sent')) {
         tokenByHash[key] = rec;
@@ -209,7 +219,8 @@ class ExplorerService {
       blockNumber: item['block_number'] as int?,
       timestamp: _unixSeconds(item['timestamp']),
       tokenAddress: tokenAddress,
-      tokenSymbol: symbol is String && symbol.isNotEmpty ? symbol : '?',
+      // สัญลักษณ์มาจากสัญญาที่ใครก็สร้างได้ — ล้างอักขระซ่อน/สลับทิศ และจำกัดความยาวก่อนแสดง
+      tokenSymbol: (symbol is String ? TokenListService.sanitizeOnChainText(symbol, 32) : null) ?? '?',
       tokenDecimals: decimals,
     );
   }

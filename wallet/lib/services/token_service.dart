@@ -48,10 +48,12 @@ class TokenService {
   /// Fetch token info from a smart contract address on TPIX Chain
   /// Returns null if address is not a valid ERC-20 contract
   /// throws [RpcUnavailableException] เมื่อติดต่อเชนไม่ได้ (คนละเรื่องกับ "ไม่ใช่โทเค็น")
-  static Future<TokenInfo?> fetchTokenInfo(String contractAddress, int walletSlot) async {
+  static Future<TokenInfo?> fetchTokenInfo(String contractAddress, int walletSlot, {int chainId = 4289}) async {
     final addr = contractAddress.toLowerCase();
     if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(addr)) return null;
-    final rpc = _rpcFor(4289);
+    // เชนที่แอปไม่รู้จัก → ไม่ถอยไปอ่านจาก TPIX Chain (ChainConfig.byId ถอยเป็น TPIX ให้เอง)
+    if (ChainConfig.byId(chainId).chainId != chainId) return null;
+    final rpc = _rpcFor(chainId);
 
     Future<String?> call(String data) async {
       try {
@@ -84,6 +86,7 @@ class TokenService {
       symbol: symbol,
       decimals: decimals ?? 18,
       walletSlot: walletSlot,
+      chainId: chainId,
     );
   }
 
@@ -109,8 +112,13 @@ class TokenService {
   }
 
   /// ยอดแบบทศนิยม (แสดงผล) — null เมื่อดึงไม่ได้
-  static Future<double?> getFormattedBalance(String contractAddress, String walletAddress, int decimals) async {
-    final raw = await getTokenBalance(contractAddress, walletAddress);
+  static Future<double?> getFormattedBalance(
+    String contractAddress,
+    String walletAddress,
+    int decimals, {
+    int chainId = 4289,
+  }) async {
+    final raw = await getTokenBalance(contractAddress, walletAddress, chainId: chainId);
     return raw == null ? null : Units.toDouble(raw, decimals);
   }
 

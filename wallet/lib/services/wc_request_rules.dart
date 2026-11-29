@@ -16,10 +16,13 @@ import 'package:reown_walletkit/reown_walletkit.dart' show Validation, VerifyCon
 import 'package:web3dart/crypto.dart' show bytesToHex, hexToBytes;
 
 import '../models/chain_config.dart';
+import '../models/token_info.dart';
 import '../utils/units.dart';
+import 'tx_decoder.dart';
 
 final _addressShape = RegExp(r'^0x[0-9a-fA-F]{40}$');
 final _hexBytes = RegExp(r'^0x(?:[0-9a-fA-F]{2})*$');
+final _hexDigits = RegExp(r'^[0-9a-fA-F]*$');
 
 /// 0x1234…abcd — โชว์ที่อยู่แบบสั้นในข้อความเตือน
 String wcShortAddress(String address) =>
@@ -139,12 +142,42 @@ class WcRequestRules {
     return null;
   }
 
+  /// ที่อยู่จากบัญชีแบบ CAIP-10 ("eip155:56:0xabc…") — ไม่ใช่ eip155 / ผิดรูป = null
+  static String? caipAddress(String account) {
+    final parts = account.split(':');
+    if (parts.length != 3 || parts[0] != 'eip155') return null;
+    return _addressShape.hasMatch(parts[2]) ? parts[2] : null;
+  }
+
+  /// กระเป๋า [signer] เซ็นคำขอของ session นี้ได้ไหม — ต้องเป็นหนึ่งในบัญชี eip155 ที่ session อนุมัติไว้
+  /// ★ เดิมคำขอที่ไม่ระบุที่อยู่ (personal_sign พารามิเตอร์เดียว / ส่งธุรกรรมไม่มี from) เซ็นด้วยใบที่เปิดอยู่
+  ///   "ตอนนี้" เสมอ ทั้งที่ session อนุมัติไว้กับอีกใบ — เว็บที่เชื่อมไว้กับใบเล็ก ๆ ได้ลายเซ็นของใบหลักไป
+  /// [sessionAccounts] null/ว่าง = ไม่เจอ session → ไม่ผ่าน · [expected] = ใบที่ session รอ (null = ไม่รู้)
+  static ({bool allowed, String? expected}) sessionAllows({
+    required Iterable<String>? sessionAccounts,
+    required String? signer,
+  }) {
+    final addresses = <String>[
+      for (final a in sessionAccounts ?? const <String>[]) ?caipAddress(a),
+    ];
+    final expected = addresses.isEmpty ? null : addresses.first;
+    if (signer == null || addresses.isEmpty) return (allowed: false, expected: expected);
+    final s = signer.toLowerCase();
+    if (addresses.any((a) => a.toLowerCase() == s)) return (allowed: true, expected: null);
+    return (allowed: false, expected: expected);
+  }
+
   /// ตัดสินคำขอที่เพิ่งเข้ามา: ตอบเอง หรือเข้าคิวให้ผู้ใช้ยืนยัน
+  /// [chainId] = เชนของคำขอ (eip155:56) — ส่งธุรกรรมบนเชนที่แอปไม่รองรับ ตอบปฏิเสธเลย (null = ไม่ตรวจเชน)
+  /// [checkSession] true = กระเป๋าที่เปิดอยู่ต้องอยู่ใน [sessionAccounts] (ดู [sessionAllows])
   static WcIntake decideIntake({
     required String method,
     required dynamic params,
     required Set<int> supportedChainIds,
     required String? activeAddress,
+    String? chainId,
+    bool checkSession = false,
+    Iterable<String>? sessionAccounts,
   }) {
     final chainAnswer = chainAutoAnswer(method, params, supportedChainIds);
     if (chainAnswer != null) return chainAnswer;
@@ -156,6 +189,21 @@ class WcRequestRules {
     final expected = walletChangedExpected(requested: requested.address, active: activeAddress);
     if (expected != null) {
       return WcAutoReject(code: walletChangedCode, message: walletChangedMessage, walletExpected: expected);
+    }
+    if (checkSession) {
+      final bound = sessionAllows(sessionAccounts: sessionAccounts, signer: activeAddress);
+      if (!bound.allowed) {
+        return WcAutoReject(code: walletChangedCode, message: walletChangedMessage, walletExpected: bound.expected);
+      }
+    }
+    // ธุรกรรมที่อ่านไม่ออก (ไม่มีปลายทาง / ตัวเลขหรือ data ผิดรูป) — ตอบเว็บเลย ไม่ขึ้นการ์ดที่ผู้ใช้ตรวจไม่ได้
+    if (method == 'eth_sendTransaction') {
+      if (WcTxParams.parse(params) == null) return const WcAutoReject(code: -32602, message: 'Invalid params');
+      // เชนที่แอปไม่รู้จัก = การ์ดอ่านธุรกรรมไม่ได้ และส่งไม่ได้อยู่ดี (EIP-1193 4901 chain disconnected)
+      final id = chainId == null ? null : int.tryParse(chainId.split(':').last);
+      if (chainId != null && (id == null || !supportedChainIds.contains(id))) {
+        return const WcAutoReject(code: 4901, message: 'Chain not supported');
+      }
     }
     return const WcAskUser();
   }
@@ -279,6 +327,90 @@ class WcOrigin {
 }
 
 // ================================================================
+//  eth_sendTransaction
+// ================================================================
+
+/// params[0] ของ eth_sendTransaction ที่อ่านผ่านแล้ว
+///
+/// ★ การ์ดคำขอกับตัวส่งจริงอ่านผ่านตัวนี้ทั้งคู่ — สิ่งที่ผู้ใช้เห็นต้องเป็นไบต์เดียวกับที่ส่งขึ้นเชน
+///   (เดิมการ์ดอ่าน value ที่ไม่มี 0x เป็นฐานสิบ แต่ตัวส่งอ่านเป็นฐานสิบหก · การ์ดไม่ได้อ่าน data เลย)
+/// ไม่อ่าน gasPrice / maxFeePerGas ของเว็บ — ราคาแก๊สใช้ของโหนดเสมอ (เว็บตั้งราคาสูงลิ่วเผาเงินผู้ใช้ได้)
+class WcTxParams {
+  final String? from;
+  final String to;
+  final BigInt value;
+
+  /// calldata — ว่าง = ไม่มี (ส่งเหรียญหลักเฉย ๆ)
+  final Uint8List data;
+
+  /// gas ที่เว็บเสนอ ถ้าอยู่ในช่วง [minGas]..[maxGas] — null = แอปประเมินเอง
+  final int? gas;
+
+  const WcTxParams({this.from, required this.to, required this.value, required this.data, this.gas});
+
+  /// ต่ำกว่านี้ส่งไม่ได้แน่ · สูงกว่านี้เพดานค่าธรรมเนียมบาน (ล็อกเหรียญหลักไว้เกินจำเป็น) — แอปประเมินเองแทน
+  static const minGas = 21000;
+  static const maxGas = 15000000;
+
+  /// null = params ผิดรูป (ไม่มีปลายทาง / ที่อยู่ผิด / ตัวเลขหรือ hex อ่านไม่ได้ / data กับ input ไม่ตรงกัน)
+  static WcTxParams? parse(dynamic params) {
+    if (params is! List || params.isEmpty || params[0] is! Map) return null;
+    final tx = params[0] as Map;
+    final from = tx['from'];
+    if (from != null && (from is! String || !_addressShape.hasMatch(from))) return null;
+    final to = tx['to'];
+    if (to is! String || !_addressShape.hasMatch(to)) return null;
+    final value = tx['value'] == null ? BigInt.zero : _quantity(tx['value']);
+    if (value == null) return null;
+    // สเปก JSON-RPC ปัจจุบันใช้ชื่อ input · เว็บรุ่นเก่าใช้ data — ส่งมาทั้งคู่ต้องเป็นไบต์เดียวกัน (กติกาเดียวกับ geth)
+    final data = _bytes(tx['data']);
+    final input = _bytes(tx['input']);
+    if (data == null || input == null) return null;
+    if (tx['data'] != null && tx['input'] != null && !_same(data, input)) return null;
+    final rawGas = tx['gas'] ?? tx['gasLimit'];
+    final gas = rawGas == null ? null : _quantity(rawGas);
+    if (rawGas != null && gas == null) return null;
+    final gasOk = gas != null && gas >= BigInt.from(minGas) && gas <= BigInt.from(maxGas);
+    return WcTxParams(
+      from: from as String?,
+      to: to,
+      value: value,
+      data: data.isNotEmpty ? data : input,
+      gas: gasOk ? gas.toInt() : null,
+    );
+  }
+
+  /// QUANTITY ของ JSON-RPC = "0x" + ฐานสิบหก (หรือ int) — สตริงไม่มี 0x ไม่รับ เพราะเดาไม่ได้ว่าฐานสิบหรือสิบหก
+  static BigInt? _quantity(dynamic raw) {
+    if (raw is int) return raw < 0 ? null : BigInt.from(raw);
+    if (raw is! String) return null;
+    final s = raw.trim();
+    if (!s.startsWith('0x') && !s.startsWith('0X')) return null;
+    final digits = s.substring(2);
+    if (digits.isEmpty) return BigInt.zero;
+    return _hexDigits.hasMatch(digits) ? BigInt.parse(digits, radix: 16) : null;
+  }
+
+  /// DATA เป็นคู่ hex (มี/ไม่มี 0x ก็ได้) · ไม่ส่งมา = ว่าง · null = ผิดรูป
+  static Uint8List? _bytes(dynamic raw) {
+    if (raw == null) return Uint8List(0);
+    if (raw is! String) return null;
+    final s = raw.trim();
+    final digits = s.startsWith('0x') || s.startsWith('0X') ? s.substring(2) : s;
+    if (digits.length.isOdd || !_hexDigits.hasMatch(digits)) return null;
+    return digits.isEmpty ? Uint8List(0) : Uint8List.fromList(hexToBytes(digits));
+  }
+
+  static bool _same(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+}
+
+// ================================================================
 //  สิ่งที่โชว์บนการ์ดคำขอ
 // ================================================================
 
@@ -298,6 +430,21 @@ class WcRequestView {
   /// ชื่อเชนของคำขอ — null = เชนที่แอปไม่รู้จัก
   final String? chainName;
 
+  /// เชนของคำขอ — null = เชนที่แอปไม่รู้จัก
+  final ChainConfig? chain;
+
+  /// sendTransaction: params ที่อ่านผ่านแล้ว (ตัวเดียวกับที่ส่งจริง) — null = ผิดรูป / คำขอแบบอื่น
+  final WcTxParams? tx;
+
+  /// sendTransaction: สิ่งที่ธุรกรรมทำจริง อ่านจาก calldata — null = คำขอแบบอื่น / params เสีย / เชนไม่รู้จัก
+  final TxDecoded? decoded;
+
+  /// กระเป๋าที่จะเซ็น (ใบที่เปิดอยู่)
+  final String? signer;
+
+  /// ชื่อของกระเป๋าที่จะเซ็น — โชว์บนการ์ดทุกคำขอ ("เซ็นด้วย: …") · null = ไม่รู้ชื่อ
+  final String? signerName;
+
   const WcRequestView({
     required this.kind,
     required this.method,
@@ -305,9 +452,25 @@ class WcRequestView {
     this.to,
     this.value,
     this.chainName,
+    this.chain,
+    this.tx,
+    this.decoded,
+    this.signer,
+    this.signerName,
   });
 
-  static WcRequestView build({required String method, required dynamic params, required String chainId}) {
+  /// [userTokens] = โทเค็นที่ผู้ใช้เพิ่มไว้ (ชื่อ/ทศนิยมของสัญญาที่แอปไม่ได้ติดมา) · [signer] = กระเป๋าที่เปิดอยู่
+  /// [knownContracts] / [wrappedNatives] = ส่งต่อให้ [TxDecoder.decode] (เช่น router ของ TPIX DEX)
+  static WcRequestView build({
+    required String method,
+    required dynamic params,
+    required String chainId,
+    Iterable<TokenInfo> userTokens = const [],
+    String? signer,
+    String? signerName,
+    Map<String, String> knownContracts = const {},
+    Set<String> wrappedNatives = const {},
+  }) {
     final id = int.tryParse(chainId.split(':').last);
     final chain = id == null ? null : _chainOrNull(id);
     switch (method) {
@@ -319,17 +482,36 @@ class WcRequestView {
           method: method,
           body: parsed?.displayText ?? '',
           chainName: chain?.name,
+          chain: chain,
+          signer: signer,
+          signerName: signerName,
         );
       case 'eth_sendTransaction':
-        final tx = params is List && params.isNotEmpty && params[0] is Map ? params[0] as Map : const {};
-        final wei = _quantity(tx['value'] ?? '0x0');
+        final tx = WcTxParams.parse(params);
+        final raw = params is List && params.isNotEmpty && params[0] is Map ? params[0] as Map : const {};
         return WcRequestView(
           kind: WcRequestKind.sendTransaction,
           method: method,
           body: '',
-          to: tx['to']?.toString(),
-          value: wei == null ? null : '${Units.format(wei, chain?.decimals ?? 18)} ${chain?.symbol ?? ''}'.trim(),
+          to: tx?.to ?? raw['to']?.toString(),
+          value: tx == null ? null : '${Units.format(tx.value, chain?.decimals ?? 18)} ${chain?.symbol ?? ''}'.trim(),
           chainName: chain?.name,
+          chain: chain,
+          tx: tx,
+          signer: signer,
+          signerName: signerName,
+          decoded: tx == null || chain == null
+              ? null
+              : TxDecoder.decode(
+                  chainId: chain.chainId,
+                  to: tx.to,
+                  value: tx.value,
+                  data: tx.data,
+                  signer: signer,
+                  userTokens: userTokens,
+                  knownContracts: knownContracts,
+                  wrappedNatives: wrappedNatives,
+                ),
         );
       case 'eth_signTypedData':
       case 'eth_signTypedData_v4':
@@ -339,9 +521,20 @@ class WcRequestView {
           method: method,
           body: data is String ? data : jsonEncode(data),
           chainName: chain?.name,
+          chain: chain,
+          signer: signer,
+          signerName: signerName,
         );
       default:
-        return WcRequestView(kind: WcRequestKind.other, method: method, body: jsonEncode(params), chainName: chain?.name);
+        return WcRequestView(
+          kind: WcRequestKind.other,
+          method: method,
+          body: jsonEncode(params),
+          chainName: chain?.name,
+          chain: chain,
+          signer: signer,
+          signerName: signerName,
+        );
     }
   }
 
@@ -350,13 +543,5 @@ class WcRequestView {
       if (c.chainId == id) return c;
     }
     return null;
-  }
-
-  static BigInt? _quantity(dynamic raw) {
-    if (raw is int) return BigInt.from(raw);
-    if (raw is! String) return null;
-    final s = raw.trim().toLowerCase();
-    if (s.startsWith('0x')) return s.length == 2 ? BigInt.zero : BigInt.tryParse(s.substring(2), radix: 16);
-    return BigInt.tryParse(s);
   }
 }

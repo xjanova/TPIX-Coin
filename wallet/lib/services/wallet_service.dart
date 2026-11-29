@@ -61,6 +61,9 @@ class WalletService {
   String? _address;
   String? _mnemonic;
 
+  /// seed ใน [_mnemonic] แอปสุ่มขึ้นเองในรอบนี้ (ไม่ใช่ที่ผู้ใช้นำเข้า) — ใช้ตอน [discardUnsavedWallets]
+  bool _seedGeneratedHere = false;
+
   /// nonce ที่เพิ่งใช้ไปต่อ (เชน:ที่อยู่) — กันส่งรัวๆ แล้ว nonce ชนกัน
   /// โดยเฉพาะเมื่อสลับ RPC: โหนดสำรองอาจยังไม่เห็นธุรกรรมที่เพิ่งส่งเข้าโหนดหลัก
   /// มีอายุสั้น — ถ้าธุรกรรมหลุดจาก mempool จะได้กลับไปเชื่อ nonce บนเชน ไม่ค้างช่องว่าง
@@ -107,6 +110,10 @@ class WalletService {
   }
 
   /// Create a new HD wallet from the shared seed
+  ///
+  /// คืน 'freshSeed': 'true' เมื่อเครื่องนี้ยังไม่มี seed แล้วเพิ่งสร้าง 12 คำชุดใหม่ตรงนี้
+  /// (เช่นผู้ใช้เริ่มจากนำเข้ากุญแจส่วนตัว แล้วกด "เพิ่มกระเป๋า") — ผู้เรียกต้องพาไปจด 12 คำ
+  /// ไม่งั้นผู้ใช้ไม่รู้เลยว่ามี seed ใหม่ ทำมือถือหาย = กู้กระเป๋าใบนี้ไม่ได้
   Future<Map<String, String>> createWallet({String? name}) async {
     if (_wallets.length >= maxWallets) {
       throw Exception('Maximum $maxWallets wallets reached');
@@ -125,6 +132,7 @@ class WalletService {
       } else {
         mnemonic = bip39.generateMnemonic(strength: 128); // 12 words
         _mnemonic = mnemonic;
+        _seedGeneratedHere = true;
         freshSeed = true;
       }
     }
@@ -175,6 +183,7 @@ class WalletService {
       'mnemonic': mnemonic,
       'address': address,
       'slot': slot.toString(),
+      'freshSeed': freshSeed.toString(),
     };
   }
 
@@ -201,6 +210,7 @@ class WalletService {
       throw Exception('Wallet already exists');
     }
     _mnemonic = phrase;
+    _seedGeneratedHere = false;
 
     final walletInfo = WalletInfo(
       slot: slot,
@@ -248,6 +258,43 @@ class WalletService {
     return address;
   }
 
+  /// ย้อนออกจากขั้นตอนสร้าง/นำเข้ากระเป๋าครั้งแรก (ยังไม่ตั้ง PIN = ยังไม่มีรายการกระเป๋าในเครื่อง)
+  /// → ทิ้งกระเป๋าที่ยังไม่บันทึก ไม่งั้นสร้าง → ย้อนกลับ → นำเข้า 12 คำชุดอื่น
+  ///   กระเป๋าจากชุดแรก (ที่ผู้ใช้ไม่ได้สำรองคำไว้) ถูกบันทึกติดไปด้วย
+  /// [keepGeneratedSeed] (กดสร้างอีกครั้ง) = seed ที่แอปสุ่มให้ยังเก็บไว้ในหน่วยความจำ
+  /// → ได้ 12 คำชุดเดิมที่ผู้ใช้อาจจดไปแล้ว · ไปทางนำเข้า = ทิ้ง seed ด้วย (ไม่งั้น PIN แรกบันทึก
+  /// seed ที่ไม่มีใครสำรองไว้เป็น seed หลักของเครื่อง)
+  /// คืน true เมื่อมีกระเป๋าถูกทิ้ง · มีกระเป๋าบันทึกในเครื่องแล้ว = ไม่แตะอะไรเลย
+  Future<bool> discardUnsavedWallets({bool keepGeneratedSeed = false}) async {
+    if (await hasWallet()) return false;
+    final slots = _wallets.map((w) => w.slot).toList();
+    // ล้างในหน่วยความจำก่อน — ลบ key ช่องไหนล้ม กระเป๋านั้นต้องไม่ค้างในรายการ
+    // (ไม่งั้นตั้ง PIN แล้วรายการที่บันทึกมีกระเป๋าที่ key อาจหายไปแล้ว)
+    _wallets = [];
+    _activeSlot = -1;
+    _credentials = null;
+    _address = null;
+    if (!keepGeneratedSeed || !_seedGeneratedHere) {
+      _mnemonic = null;
+      _seedGeneratedHere = false;
+    }
+    if (slots.isEmpty) return false;
+    for (final slot in slots) {
+      try {
+        await _storage.delete(key: 'tpix_pk_$slot');
+      } catch (e) {
+        debugPrint('discardUnsavedWallets: key delete failed ${e.runtimeType}');
+      }
+    }
+    // HD index เริ่มที่ 0 ใหม่ — ไม่งั้นสร้างอีกครั้งได้ index 1 ซึ่งกู้จาก 12 คำแล้วไม่เจอ
+    try {
+      await _storage.delete(key: _keyHdNext);
+    } catch (e) {
+      debugPrint('discardUnsavedWallets: hd index reset failed ${e.runtimeType}');
+    }
+    return true;
+  }
+
   /// Switch to a different wallet
   Future<void> switchWallet(int slot) async {
     final wallet = _wallets.firstWhere(
@@ -288,6 +335,19 @@ class WalletService {
     _wallets.removeAt(index);
     // บันทึกรายการก่อน — ถ้าขั้นถัดไปล้ม กระเป๋าที่ลบต้องไม่กลับมาตอนเปิดแอพใหม่
     await _saveWalletList();
+    // ย้ายช่องที่ใช้งานไปใบอื่นที่ยังมี key "ก่อน" ลบ key — แอปถูกปิดกลางทาง ต้องไม่เหลือ active slot
+    // ที่ชี้ key ที่ลบไปแล้ว (เดิม: PIN ถูกแต่ปลดล็อกไม่ได้ตลอดไป ขึ้นว่า PIN ผิด)
+    // ย้ายไม่สำเร็จก็ต้องลบ key ของใบนี้ต่อ — ผู้ใช้สั่งลบแล้ว (ตอนปลดล็อกครั้งหน้าจะหาใบที่มี key เอง)
+    if (_activeSlot == slot) {
+      _activeSlot = -1;
+      _credentials = null;
+      _address = null;
+      try {
+        await _loadActiveCredentials();
+      } catch (e) {
+        debugPrint('deleteWallet: switch to another wallet failed ${e.runtimeType}');
+      }
+    }
     await _storage.delete(key: 'tpix_pk_$slot');
     // ช่องนี้จะถูกแจกให้กระเป๋าใหม่ซ้ำ → ล้างข้อมูลที่ผูกกับเลขช่องให้หมด
     // ล้มก็ต้องไปต่อ — ไม่งั้นช่องที่ใช้งานยังชี้กระเป๋าที่ key ถูกลบไปแล้ว
@@ -298,10 +358,7 @@ class WalletService {
       debugPrint('deleteWallet: slot data cleanup failed ${e.runtimeType}');
     }
 
-    // If deleted active wallet, switch to first remaining
-    if (_activeSlot == slot && _wallets.isNotEmpty) {
-      await switchWallet(_wallets.first.slot);
-    } else if (_wallets.isEmpty) {
+    if (_wallets.isEmpty) {
       _activeSlot = -1;
       _credentials = null;
       _address = null;
@@ -548,16 +605,36 @@ class WalletService {
       _activeSlot = _wallets.first.slot;
     }
 
-    // Load active wallet credentials
-    if (_activeSlot > 0) {
-      final pk = await _storage.read(key: 'tpix_pk_$_activeSlot');
-      if (pk != null) {
-        _credentials = EthPrivateKey.fromHex(pk);
-        _address = activeWallet?.address;
-      }
-    }
+    await _loadActiveCredentials();
 
     return _credentials != null;
+  }
+
+  /// โหลด key ของช่องที่ใช้งาน — ช่องนั้นไม่อยู่ในรายการหรือ key หาย (เช่นแอปถูกปิดกลางการลบ
+  /// ในรุ่นก่อน) → ใช้ใบแรกที่ยังมี key แล้วจำช่องใหม่ไว้ ไม่งั้น PIN ถูกแต่เข้าแอปไม่ได้ตลอดไป
+  Future<void> _loadActiveCredentials() async {
+    final slots = [
+      if (_wallets.any((w) => w.slot == _activeSlot)) _activeSlot,
+      for (final w in _wallets)
+        if (w.slot != _activeSlot) w.slot,
+    ];
+    for (final slot in slots) {
+      final pk = await _storage.read(key: 'tpix_pk_$slot');
+      if (pk == null) continue;
+      _credentials = EthPrivateKey.fromHex(pk);
+      if (slot != _activeSlot) {
+        debugPrint('unlock: active slot had no key, fell back to another wallet');
+        _activeSlot = slot;
+        try {
+          await _storage.write(key: _keyActiveSlot, value: slot.toString());
+        } catch (e) {
+          // จำช่องใหม่ไม่ได้ก็ยังเข้าแอปได้ — ครั้งหน้าก็หาใบที่มี key แบบเดียวกันอีก
+          debugPrint('unlock: could not store the new active slot ${e.runtimeType}');
+        }
+      }
+      _address = activeWallet?.address;
+      return;
+    }
   }
 
   /// Load wallet data from storage (used by biometric unlock after token verification)
@@ -583,14 +660,7 @@ class WalletService {
       _activeSlot = _wallets.first.slot;
     }
 
-    // Load active wallet credentials
-    if (_activeSlot > 0) {
-      final pk = await _storage.read(key: 'tpix_pk_$_activeSlot');
-      if (pk != null) {
-        _credentials = EthPrivateKey.fromHex(pk);
-        _address = activeWallet?.address;
-      }
-    }
+    await _loadActiveCredentials();
 
     // Reset failed attempts on successful biometric unlock
     await _storage.delete(key: _keyPinAttempts);
@@ -1088,6 +1158,28 @@ class WalletService {
     return sent.hash;
   }
 
+  /// ค่าธรรมเนียมเครือข่ายสูงสุดของธุรกรรมที่เว็บ/แอปอื่นขอ — โชว์ก่อนผู้ใช้กดยืนยัน
+  /// คิดแบบเดียวกับตอนส่งจริง ([_signAndSend]): ราคาแก๊สของโหนด × (gas ที่ขอมา หรือที่ประเมิน + 20%)
+  /// ประเมินแก๊สทุกครั้งแม้มี [maxGas] — โหนดบอกได้ก่อนว่าสัญญาจะ revert (โยน RpcException ให้ผู้เรียกเตือน)
+  /// [affordable] = มีเหรียญหลักพอจ่าย มูลค่าที่ส่ง + ค่าแก๊สสูงสุด (เช็กเดียวกับ [_signAndSend])
+  Future<({BigInt gasPrice, int gas, bool affordable})> quoteEvmFee({
+    required String rpcUrl,
+    required int chainId,
+    required String from,
+    required String toAddress,
+    BigInt? value,
+    Uint8List? data,
+    int? maxGas,
+  }) async {
+    final rpc = RpcClient.forUrl(rpcUrl, chainId: chainId);
+    final txValue = value ?? BigInt.zero;
+    final price = await rpc.getGasPrice();
+    final estimate = await _estimateGas(rpc, from: from, to: toAddress, value: txValue, data: data);
+    final gas = maxGas ?? Units.addGasMargin(estimate);
+    final affordable = price == BigInt.zero || await rpc.getBalance(from) >= txValue + price * BigInt.from(gas);
+    return (gasPrice: price, gas: gas, affordable: affordable);
+  }
+
   /// Wait for a transaction to be confirmed on any EVM chain
   /// Returns 'confirmed' or 'failed', or null if still pending / unreachable
   Future<String?> checkEvmTxStatus(String rpcUrl, String txHash) =>
@@ -1229,13 +1321,13 @@ class WalletService {
   /// Parse and sanitize ethereum: URI or plain address from QR code
   static String? parseAddressFromQR(String raw) {
     String address = raw.trim();
-    if (address.startsWith('ethereum:')) {
+    if (address.toLowerCase().startsWith('ethereum:')) {
       address = address.substring('ethereum:'.length);
-      // Remove chain ID (@4289) and query params (?value=...)
-      final atIdx = address.indexOf('@');
-      if (atIdx != -1) address = address.substring(0, atIdx);
-      final qIdx = address.indexOf('?');
-      if (qIdx != -1) address = address.substring(0, qIdx);
+      // EIP-681 ยอมให้มี pay- นำหน้า — ไม่ตัดออก = QR ร้านแบบนี้อ่านที่อยู่ไม่ออก
+      if (address.toLowerCase().startsWith('pay-')) address = address.substring(4);
+      // ตัดส่วนท้าย: @chainId, /transfer (เรียกฟังก์ชัน), ?value=...
+      final end = address.indexOf(RegExp(r'[@/?]'));
+      if (end != -1) address = address.substring(0, end);
     }
     // Strict regex validation
     if (RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(address)) {

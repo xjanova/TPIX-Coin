@@ -45,13 +45,15 @@ class TxAuthSummary {
 }
 
 /// true = ยืนยันผ่าน, false = ยกเลิก/PIN ผิด/ถูกล็อก → ผู้เรียกต้องไม่ส่งอะไรเลย
+/// [allowBiometric] false = รับ PIN อย่างเดียว (ใช้กับการดู 12 คำ — กติกาเดียวกับ ตั้งค่า → สำรอง Seed Phrase)
 Future<bool> authorizeTransaction(
   BuildContext context, {
   required String reason,
   TxAuthSummary? summary,
+  bool allowBiometric = true,
 }) async {
   final bio = BiometricService();
-  final bioReady = await bio.isEnabled() && await bio.isDeviceSupported();
+  final bioReady = allowBiometric && await bio.isEnabled() && await bio.isDeviceSupported();
   if (bioReady) {
     if (await bio.authenticate(reason)) return true;
   }

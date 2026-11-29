@@ -64,6 +64,7 @@ dependencies:
   # Auto-update
   dio: ^5.8.0+1
   open_filex: ^4.6.0
+  country_coder: ^1.2.0
 
 dev_dependencies:
   flutter_test:

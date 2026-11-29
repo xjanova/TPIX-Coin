@@ -5,8 +5,16 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!--
+        ปิด Android auto-backup (Android 11 ลงไป: allowBackup/fullBackupContent · 12+: dataExtractionRules)
+        กุญแจของ flutter_secure_storage อยู่ใน Keystore ไม่ย้ายตามไปเครื่องใหม่ — กู้ไฟล์กลับมา
+        = อ่านที่เก็บกุญแจไม่ได้ แอปค้างที่หน้าเปิด · ย้ายเครื่องใช้ 12 คำนำเข้าแทน
+    -->
     <application
         android:label="TPIX Wallet"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

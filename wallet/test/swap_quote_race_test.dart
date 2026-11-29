@@ -30,6 +30,7 @@ import 'package:tpix_wallet/screens/swap_screen.dart';
 import 'package:tpix_wallet/services/db_service.dart';
 import 'package:tpix_wallet/services/rpc_client.dart';
 import 'package:tpix_wallet/services/swap_service.dart';
+import 'package:tpix_wallet/widgets/tx_auth.dart' show PinVerifyDialog;
 
 import 'support/isolated_db.dart';
 import 'support/test_theme.dart';
@@ -130,6 +131,23 @@ class _FakeChains {
 class _BscWallet extends WalletProvider {
   @override
   int get activeChainId => 56;
+
+  /// ด่านยืนยันตัวตนก่อนเซ็น (authorizeTransaction) ตรวจ PIN ผ่าน unlock — PIN ของเทสต์ = 123456
+  final pinAttempts = <String>[];
+
+  @override
+  Future<bool> unlock(String pin) async {
+    pinAttempts.add(pin);
+    return pin == '123456';
+  }
+}
+
+/// ผ่านด่าน PIN ของธีมเดิม (กล่อง PinVerifyDialog) — ต้องขึ้นก่อนมีธุรกรรมใด ๆ ถูกส่ง
+Future<void> _enterPin(WidgetTester tester, [String pin = '123456']) async {
+  final field = find.descendant(of: find.byType(PinVerifyDialog), matching: find.byType(TextField));
+  expect(field, findsOneWidget, reason: 'ต้องถาม PIN ก่อนเซ็น');
+  await tester.enterText(field, pin);
+  await _pumpFor(tester, const Duration(milliseconds: 300));
 }
 
 Widget _harness(WalletProvider wallet, ThemeId theme) => MultiProvider(
@@ -316,6 +334,8 @@ void main() {
       expect(find.descendant(of: dialog, matching: find.text(_minText('1'))), findsOneWidget);
       await tester.tap(find.descendant(of: dialog, matching: find.text(l.t('swap.button'))));
       await _pumpFor(tester, const Duration(milliseconds: 300));
+      expect(chains.rawTxs, isEmpty, reason: 'ยังไม่ผ่าน PIN = ยังไม่ส่ง');
+      await _enterPin(tester);
       await _drain(tester);
 
       // ธุรกรรมที่ส่งจริงใช้ amountOutMin เท่ากับ "รับขั้นต่ำ" ที่ผู้ใช้เห็น
@@ -363,6 +383,8 @@ void main() {
 
       await tester.tap(_legacyCta(approveLabel));
       await _pumpFor(tester, const Duration(milliseconds: 300));
+      expect(chains.rawTxs, isEmpty, reason: 'อนุมัติต้องผ่าน PIN ก่อน');
+      await _enterPin(tester);
       await _drain(tester);
       expect(chains.rawTxs, hasLength(1), reason: 'ส่งธุรกรรมอนุมัติแล้ว');
       expect(find.text(l.t('swap.approving')), findsOneWidget);

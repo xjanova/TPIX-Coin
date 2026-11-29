@@ -10,6 +10,7 @@ import '../core/themes/widgets/screen_background.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/obsidian/obsidian_screen_header.dart';
 import '../providers/wallet_provider.dart';
+import '../utils/secure_screen.dart';
 import '../widgets/qr_scanner_screen.dart';
 import 'pin_screen.dart';
 
@@ -20,7 +21,9 @@ class ImportScreen extends StatefulWidget {
   State<ImportScreen> createState() => _ImportScreenState();
 }
 
-class _ImportScreenState extends State<ImportScreen> {
+/// SecureScreenMixin: ช่องนี้รับ 12 คำ/กุญแจ — กันแคปจอ/อัดจอ/ภาพย่อในตัวสลับแอปตลอดที่หน้าเปิดอยู่
+/// (หน้าสแกน QR ที่เปิดซ้อนด้านบนก็ยังถูกกัน เพราะหน้านี้ยังไม่ถูกปิด)
+class _ImportScreenState extends State<ImportScreen> with SecureScreenMixin<ImportScreen> {
   final _controller = TextEditingController();
   final _nameController = TextEditingController();
   bool _isMnemonic = true;
@@ -176,6 +179,8 @@ class _ImportScreenState extends State<ImportScreen> {
                     maxLines: 4,
                     autocorrect: false,
                     enableSuggestions: false,
+                    // คีย์บอร์ดห้ามจำคำที่พิมพ์ (โหมดไม่ระบุตัวตน) — 12 คำ/กุญแจไม่ไปค้างในพจนานุกรมหรือ sync ของคีย์บอร์ด
+                    enableIMEPersonalizedLearning: false,
                     style: st.mono(fontSize: 14, color: ObsidianColors.text, height: 1.5),
                     decoration: _obsField(_isMnemonic ? l.t('import.hintMnemonic') : l.t('import.hintKey')),
                   ),
@@ -278,10 +283,15 @@ class _ImportScreenState extends State<ImportScreen> {
 
                 const SizedBox(height: TpixGap.md),
 
-                // Key / Seed input
+                // Key / Seed input — ปิดคำแนะนำ/แก้คำอัตโนมัติเหมือนธีม Obsidian:
+                // แถบคำแนะนำเป็นหน้าต่างของคีย์บอร์ด FLAG_SECURE บังไม่ถึง (อัดจอแล้วเห็นคำที่กำลังพิมพ์)
+                // และห้ามคีย์บอร์ดจำคำที่พิมพ์ (โหมดไม่ระบุตัวตน) — ไม่ไปค้างในพจนานุกรมหรือ sync ของคีย์บอร์ด
                 TextField(
                   controller: _controller,
                   maxLines: 4,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
                   style: TextStyle(color: c.text, fontSize: 15),
                   decoration: InputDecoration(
                     hintText: _isMnemonic ? l.t('import.hintMnemonic') : l.t('import.hintKey'),

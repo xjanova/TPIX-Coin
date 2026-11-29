@@ -8,6 +8,8 @@ import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
+import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
+import 'package:tpix_wallet/services/tx_decoder.dart' show TxDecoder, TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
@@ -23,10 +25,15 @@ import 'package:tpix_wallet/services/wc_request_rules.dart';
 ///    สลับ/เพิ่มเชน + คำขอที่ตอบได้เลย (params เสีย / ขอกระเป๋าอื่น) ตอบเองไม่ขึ้นการ์ด
 /// 6. Wallet signs and responds — ถ้ามาจากลิงก์ของเบราว์เซอร์ ส่งเสร็จแล้วพากลับเบราว์เซอร์ ([WcVisit])
 class WalletConnectService extends ChangeNotifier {
-  /// [moveToBack] / [clock] ให้เทสต์ใส่ของปลอมได้ — แอปจริงใช้ค่าเริ่มต้น
-  WalletConnectService({Future<bool> Function()? moveToBack, DateTime Function()? clock})
-      : _moveToBack = moveToBack ?? AppReturn.moveToBack,
-        _clock = clock ?? DateTime.now;
+  /// [moveToBack] / [clock] / [sessionAccounts] ให้เทสต์ใส่ของปลอมได้ — แอปจริงใช้ค่าเริ่มต้น
+  /// [sessionAccounts] = บัญชี CAIP-10 ที่ session อนุมัติไว้ (topic → accounts · null = ไม่เจอ session)
+  WalletConnectService({
+    Future<bool> Function()? moveToBack,
+    DateTime Function()? clock,
+    List<String>? Function(String topic)? sessionAccounts,
+  })  : _moveToBack = moveToBack ?? AppReturn.moveToBack,
+        _clock = clock ?? DateTime.now,
+        _sessionAccountsLookup = sessionAccounts;
 
   // ================================================================
   //  Constants
@@ -85,6 +92,23 @@ class WalletConnectService extends ChangeNotifier {
 
   final Future<bool> Function() _moveToBack;
   final DateTime Function() _clock;
+  final List<String>? Function(String topic)? _sessionAccountsLookup;
+
+  /// บัญชีที่ session นี้อนุมัติไว้ตอนเชื่อมต่อ (`eip155:<chain>:<address>`) — null = ไม่เจอ session
+  List<String>? _sessionAccounts(String topic) {
+    final lookup = _sessionAccountsLookup;
+    if (lookup != null) return lookup(topic);
+    try {
+      return _walletKit?.sessions.get(topic)?.namespaces['eip155']?.accounts;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// กระเป๋าที่เปิดอยู่เซ็นคำขอของ session [topic] ได้ไหม (ดู [WcRequestRules.sessionAllows])
+  @visibleForTesting
+  ({bool allowed, String? expected}) debugSessionBinding(String topic, String? signer) =>
+      WcRequestRules.sessionAllows(sessionAccounts: _sessionAccounts(topic), signer: signer);
 
   ReownWalletKit? _walletKit;
   WalletProvider? _walletProvider;
@@ -105,8 +129,20 @@ class WalletConnectService extends ChangeNotifier {
   final List<SessionProposalEvent> _proposals = [];
   final List<SessionRequestEvent> _requests = [];
 
+  /// ค่าธรรมเนียมที่ประเมินไว้ของคำขอส่งธุรกรรม (id → กระเป๋าที่ใช้ประเมิน + เวลา + ผล) — ดู [pendingFeeQuote]
+  final Map<int, ({String from, DateTime at, Future<TxFeeQuote> quote})> _feeQuotes = {};
+
+  /// ผลประเมินเก่ากว่านี้ = ประเมินใหม่ตอนการ์ดวาดรอบถัดไป (ราคาแก๊ส / ยอดเปลี่ยนได้ระหว่างผู้ใช้อ่าน)
+  /// ตอนส่งจริงยังเช็กยอดด้วยราคาล่าสุดอีกชั้น (WalletService._signAndSend)
+  static const _feeQuoteTtl = Duration(seconds: 60);
+
   /// id คำขอที่รับเข้ามาแล้ว — SDK กับการกวาดคลังคำขอค้างส่งตัวเดียวกันซ้ำได้
   final LinkedHashSet<int> _seenRequestIds = LinkedHashSet<int>();
+
+  /// ผลตรวจ Verify ของแต่ละคำขอ จับไว้ตอนรับเข้าคิว (ผูกกับตัววัตถุคำขอ ไม่ใช่ id ที่เว็บตั้งเอง)
+  /// ★ ห้ามอ่านสดจาก kit.pendingRequests — SDK ลบรายการนั้นเมื่อครบ 5 นาที แต่คิวของเรายังโชว์การ์ดอยู่
+  ///   คำเตือนแดง (scam / mismatch) จะกลายเป็น "ตรวจไม่ได้" สีเทา ก่อนผู้ใช้กดยืนยัน
+  final Expando<VerifyContext> _requestVerify = Expando<VerifyContext>('wcRequestVerify');
 
   /// กำลังส่งคำตอบอยู่ — กันแตะซ้ำแล้วตอบสองรอบ (หรือไปตอบตัวถัดไปที่ผู้ใช้ยังไม่เห็น)
   bool _busy = false;
@@ -524,6 +560,10 @@ class WalletConnectService extends ChangeNotifier {
       params: event.params,
       supportedChainIds: _supportedChainIds,
       activeAddress: _walletProvider?.address,
+      chainId: event.chainId,
+      // เซ็นได้เฉพาะกระเป๋าที่ session นี้อนุมัติไว้ (คำขอที่ไม่ระบุที่อยู่ก็ตรวจ)
+      checkSession: true,
+      sessionAccounts: _sessionAccounts(event.topic),
     );
     switch (intake) {
       case WcAutoOk(:final chainChanged):
@@ -539,7 +579,11 @@ class WalletConnectService extends ChangeNotifier {
           ));
           return;
         }
+        // id เป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ — คำขอใหม่ห้ามได้ค่าธรรมเนียมที่ประเมินไว้ของคำขอเก่า id เดียวกัน
+        _feeQuotes.remove(event.id);
+        _captureVerify(kit, event);
         _requests.add(event);
+        _ensureTpixDexConfig(event.chainId);
         _notify();
         onRequestReceived?.call(event);
     }
@@ -630,11 +674,16 @@ class WalletConnectService extends ChangeNotifier {
   }
 
   /// Approve and execute the request the user is looking at ([requestId] = ตัวที่โชว์บนการ์ด).
-  Future<void> approveRequest(int requestId) async {
+  ///
+  /// [shown] = ตัววัตถุคำขอที่การ์ดโชว์ตอนผู้ใช้กดยืนยัน — ไม่ใช่ตัวเดียวกับหัวคิวตอนนี้ = ไม่ทำอะไร
+  /// ★ id เป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ และระหว่างรอ PIN หัวคิวเปลี่ยนได้ (session ถูกตัด → คำขอถูกลบ)
+  ///   เทียบแค่ id = เซ็นคำขอ "คนละตัว" ที่ id ตรงกันและผู้ใช้ไม่เคยเห็น
+  Future<void> approveRequest(int requestId, {Object? shown}) async {
     final request = pendingRequest;
     final kit = _walletKit;
     final wallet = _walletProvider;
     if (request == null || request.id != requestId || kit == null || wallet == null || _busy) return;
+    if (shown != null && !identical(request, shown)) return;
 
     _busy = true;
     _notice = null;
@@ -645,12 +694,17 @@ class WalletConnectService extends ChangeNotifier {
     // เช็กอีกรอบตอนกด — ผู้ใช้อาจสลับกระเป๋าหลังคำขอเข้ามา
     final requested = WcRequestRules.requestedAddress(request.method, request.params).address;
     final expected = WcRequestRules.walletChangedExpected(requested: requested, active: wallet.address);
-    if (expected != null) {
+    // และกระเป๋าที่เปิดอยู่ต้องเป็นใบที่ session อนุมัติไว้ (สลับใบหลังคำขอเข้าคิว = ไม่เซ็น)
+    final bound = expected != null
+        ? null
+        : WcRequestRules.sessionAllows(sessionAccounts: _sessionAccounts(request.topic), signer: wallet.address);
+    if (expected != null || (bound != null && !bound.allowed)) {
       response = JsonRpcResponse(
         id: request.id,
         error: const JsonRpcError(code: WcRequestRules.walletChangedCode, message: WcRequestRules.walletChangedMessage),
       );
-      notice = _walletChangedNotice(expected);
+      final shown = expected ?? bound?.expected;
+      notice = shown == null ? const WcNotice('wc.requestFailed') : _walletChangedNotice(shown);
     } else {
       try {
         final result = await _execute(request, wallet);
@@ -757,19 +811,13 @@ class WalletConnectService extends ChangeNotifier {
   //  Method Handlers
   // ================================================================
 
-  /// eth_sendTransaction: params = [{ from, to, value, data, gas, gasPrice }]
+  /// eth_sendTransaction: params = [{ from, to, value, data | input, gas }]
+  /// ราคาแก๊สใช้ของโหนดเสมอ — ไม่ใช้ gasPrice ที่เว็บส่งมา (เว็บตั้งราคาสูงลิ่วเผาเงินผู้ใช้ได้
+  /// และค่าธรรมเนียมบนการ์ดคิดจากราคาของโหนด) · gas ของเว็บใช้เฉพาะที่อยู่ในช่วงที่รับได้ ([WcTxParams])
   Future<String> _handleSendTransaction(dynamic params, String chainId, WalletProvider wallet) async {
-    final List<dynamic> paramList = params is List ? params : [params];
-    if (paramList.isEmpty || paramList[0] is! Map) throw const _WcRequestError(-32602, 'Invalid params');
-
-    final tx = Map<String, dynamic>.from(paramList[0] as Map);
-    final to = tx['to'];
-    if (to is! String) throw const _WcRequestError(-32602, 'Invalid params');
-    final valueHex = tx['value'] as String? ?? '0x0';
-    final dataHex = tx['data'] as String?;
-    final gasHex = tx['gas'] as String?;
-    final gasPriceHex = tx['gasPrice'] as String?;
-    final from = tx['from'] as String?;
+    // อ่านด้วยตัวเดียวกับการ์ด — ส่งเฉพาะไบต์ที่ผู้ใช้เห็น
+    final tx = WcTxParams.parse(params);
+    if (tx == null) throw const _WcRequestError(-32602, 'Invalid params');
 
     // Parse chain ID from WC namespace (eip155:4289 → 4289) — เชนที่แอปไม่รู้จัก ห้ามตกไปใช้ TPIX แทน
     final chainIdNum = int.tryParse(chainId.split(':').last);
@@ -777,36 +825,29 @@ class WalletConnectService extends ChangeNotifier {
       throw const _WcRequestError(4901, 'Chain not supported');
     }
     final chain = ChainConfig.byId(chainIdNum);
-
-    final value = _hexQuantity(valueHex);
-
-    Uint8List? data;
-    if (dataHex != null && dataHex != '0x' && dataHex.length > 2) {
-      data = _hexToBytes(dataHex.startsWith('0x') ? dataHex.substring(2) : dataHex);
-    }
-
-    int? maxGas;
-    if (gasHex != null) {
-      maxGas = _hexQuantity(gasHex).toInt();
-    }
-
-    BigInt? gasPrice;
-    if (chain.isGasless) {
-      gasPrice = BigInt.zero;
-    } else if (gasPriceHex != null) {
-      gasPrice = _hexQuantity(gasPriceHex);
-    }
+    // ประวัติ: โอนโทเค็นที่รู้จัก = "ส่ง 25 USDT ให้ผู้รับ" ไม่ใช่ "ส่ง 0 BNB ให้สัญญา"
+    // (approve / อื่น ๆ บันทึกมูลค่า 0 ตามเดิม — หน้าประวัติขึ้นว่า "เรียกสัญญา")
+    final history = TxDecoder.decode(
+      chainId: chainIdNum,
+      to: tx.to,
+      value: tx.value,
+      data: tx.data,
+      signer: wallet.address,
+      userTokens: wallet.tokens,
+    ).historyRow;
 
     return wallet.sendEvmTransaction(
       rpcUrl: chain.rpcUrl,
       chainId: chainIdNum,
-      toAddress: to,
-      value: value,
-      data: data,
-      maxGas: maxGas,
-      gasPrice: gasPrice,
+      toAddress: tx.to,
+      value: tx.value,
+      data: tx.data.isEmpty ? null : tx.data,
+      maxGas: tx.gas,
+      // เชนไม่มีค่าแก๊ส = 0 · เชนอื่น null = ราคาของโหนดตอนส่ง
+      gasPrice: chain.isGasless ? BigInt.zero : null,
       // เว็บระบุ from มา = ต้องเป็นใบนี้ตอนเซ็นจริง (สลับกระเป๋าระหว่างส่ง → WalletChangedException)
-      expectedFrom: from,
+      expectedFrom: tx.from,
+      historyAs: history,
     );
   }
 
@@ -879,11 +920,101 @@ class WalletConnectService extends ChangeNotifier {
   //  Helpers
   // ================================================================
 
-  /// สิ่งที่โชว์บนการ์ดคำขอตัวหน้าสุดของคิว
+  /// สิ่งที่โชว์บนการ์ดคำขอตัวหน้าสุดของคิว — ส่งธุรกรรม = อ่าน calldata ว่าทำอะไรจริง (กระเป๋าที่เปิดอยู่เป็นผู้เซ็น)
   WcRequestView? get pendingRequestView {
     final request = pendingRequest;
     if (request == null) return null;
-    return WcRequestView.build(method: request.method, params: request.params, chainId: request.chainId);
+    final wallet = _walletProvider;
+    // router ของ TPIX DEX มาจากทะเบียนของเซิร์ฟเวอร์ (ไม่อยู่ใน ChainConfig) — ใช้ตัวที่โหลดไว้แล้ว
+    final hints = TpixDexService.decoderHints(int.tryParse(request.chainId.split(':').last) ?? -1);
+    return WcRequestView.build(
+      method: request.method,
+      params: request.params,
+      chainId: request.chainId,
+      userTokens: wallet?.tokens ?? const [],
+      signer: wallet?.address,
+      signerName: wallet?.activeWallet?.name,
+      knownContracts: hints.contracts,
+      wrappedNatives: hints.wrapped,
+    );
+  }
+
+  /// คำขอบนเชน TPIX แต่ยังไม่เคยโหลดทะเบียน DEX → โหลดเบื้องหลัง แล้ววาดการ์ดใหม่
+  /// (ไม่งั้นสวอปจากเว็บ tpix.online ขึ้น "router ที่ไม่รู้จัก" / แดงเมื่อจ่ายเป็น TPIX)
+  void _ensureTpixDexConfig(String chainId) {
+    if (chainId != 'eip155:${ChainConfig.tpix.chainId}' || TpixDexService.lastConfig != null) return;
+    unawaited(TpixDexService.loadConfig().then((_) => _notify(), onError: (_) {}));
+  }
+
+  /// ค่าธรรมเนียมสูงสุดของคำขอส่งธุรกรรมตัวหน้าสุด — ประเมินครั้งเดียวต่อคำขอต่อกระเป๋า (ใหม่เมื่อเก่ากว่า [_feeQuoteTtl])
+  /// (การ์ดวาดใหม่บ่อย ห้ามยิง RPC ทุกรอบ) · null = ไม่ใช่คำขอส่งธุรกรรม / ไม่มีกระเป๋าเปิดอยู่
+  Future<TxFeeQuote>? get pendingFeeQuote {
+    final request = pendingRequest;
+    final wallet = _walletProvider;
+    final from = wallet?.address;
+    if (request == null || request.method != 'eth_sendTransaction' || wallet == null || from == null) return null;
+    _feeQuotes.removeWhere((id, _) => !_requests.any((r) => r.id == id));
+    final now = _clock();
+    final cached = _feeQuotes[request.id];
+    if (cached != null && cached.from == from.toLowerCase() && now.difference(cached.at) < _feeQuoteTtl) {
+      return cached.quote;
+    }
+    final quote = _quoteFee(request, wallet, from);
+    _feeQuotes[request.id] = (from: from.toLowerCase(), at: now, quote: quote);
+    return quote;
+  }
+
+  Future<TxFeeQuote> _quoteFee(SessionRequestEvent request, WalletProvider wallet, String from) {
+    final chainId = int.tryParse(request.chainId.split(':').last);
+    final tx = WcTxParams.parse(request.params);
+    if (chainId == null || tx == null || !_supportedChainIds.contains(chainId)) {
+      return Future.value(const TxFeeQuote(TxFeeState.unknown));
+    }
+    final chain = ChainConfig.byId(chainId);
+    // ประเมินแบบเดียวกับที่ _handleSendTransaction จะส่ง (gas ของเว็บถ้าอยู่ในช่วง · ราคาของโหนด)
+    return TxFeeQuote.fetch(
+      () => wallet.quoteEvmFee(
+        rpcUrl: chain.rpcUrl,
+        chainId: chainId,
+        from: from,
+        toAddress: tx.to,
+        value: tx.value,
+        data: tx.data.isEmpty ? null : tx.data,
+        maxGas: tx.gas,
+      ),
+      gasless: chain.isGasless,
+    );
+  }
+
+  /// ที่มาของคำขอตัวหน้าสุดตาม WalletConnect Verify (SDK ตรวจทุกคำขอ แบบเดียวกับตอนขอเชื่อมต่อ)
+  /// ★ เดิมการ์ดโชว์ "คำขอจาก {host}" จาก metadata ที่เว็บตั้งเอง — ไม่ได้บอกว่าคำขอนี้มาจากไหนจริง
+  /// null = ไม่รู้จัก session ของคำขอ
+  WcOrigin? get pendingRequestOrigin {
+    final request = pendingRequest;
+    if (request == null) return null;
+    final peer = peerOf(request.topic);
+    if (peer == null) return null;
+    return WcOrigin.check(_requestVerify[request], peer.url);
+  }
+
+  /// SDK บันทึกคำขอ (พร้อมผลตรวจ) ก่อนส่ง event มา — อ่านตอนนี้ครั้งเดียวแล้วเก็บไว้กับคำขอ
+  /// id ซ้ำได้ (เว็บตั้งเอง) — ใช้ผลตรวจเฉพาะเมื่อ topic + method ตรงกัน · ไม่เจอ = ไม่มีผลตรวจ ("ตรวจไม่ได้")
+  void _captureVerify(ReownWalletKit kit, SessionRequestEvent event) {
+    try {
+      final stored = kit.pendingRequests.get(event.id.toString());
+      if (stored != null && stored.topic == event.topic && stored.method == event.method) {
+        _requestVerify[event] = stored.verifyContext;
+      }
+    } catch (_) {
+      // อ่านคลังไม่ได้ = ไม่มีผลตรวจ — การ์ดขึ้น "ตรวจที่มาไม่ได้"
+    }
+  }
+
+  /// เทสต์: ใส่ผลตรวจ Verify ให้คำขอที่ใส่ด้วย [debugAddRequest]
+  @visibleForTesting
+  void debugSetRequestVerify(SessionRequestEvent event, VerifyContext context) {
+    _requestVerify[event] = context;
+    _notify();
   }
 
   /// เว็บเจ้าของคำขอ (ชื่อ / ที่อยู่) — null = ไม่รู้จัก session นั้น
@@ -899,24 +1030,11 @@ class WalletConnectService extends ChangeNotifier {
   @visibleForTesting
   void debugAddProposal(SessionProposalEvent event) => _handleSessionProposal(event);
 
-  static BigInt _hexQuantity(String raw) {
-    final s = raw.trim().toLowerCase();
-    final digits = s.startsWith('0x') ? s.substring(2) : s;
-    if (digits.isEmpty) return BigInt.zero;
-    final value = BigInt.tryParse(digits, radix: 16);
-    if (value == null) throw const _WcRequestError(-32602, 'Invalid params');
-    return value;
-  }
-
-  Uint8List _hexToBytes(String hex) {
-    if (hex.length.isOdd) throw const _WcRequestError(-32602, 'Invalid params');
-    final result = Uint8List(hex.length ~/ 2);
-    for (var i = 0; i < result.length; i++) {
-      final byte = int.tryParse(hex.substring(i * 2, i * 2 + 2), radix: 16);
-      if (byte == null) throw const _WcRequestError(-32602, 'Invalid params');
-      result[i] = byte;
-    }
-    return result;
+  /// เทสต์: ใส่คำขอเซ็นเข้าคิวตรง ๆ (ข้ามการตรวจตอนรับ — ต้องใช้ SDK) ไว้ดูการ์ดคำขอ
+  @visibleForTesting
+  void debugAddRequest(SessionRequestEvent event) {
+    _requests.add(event);
+    _notify();
   }
 
   // ================================================================

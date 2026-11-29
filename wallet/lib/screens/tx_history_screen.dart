@@ -163,7 +163,9 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
                               ),
                             );
                           }
-                          return _buildTxItem(wallet.txHistory[index], l);
+                          final tx = wallet.txHistory[index];
+                          return _buildTxItem(tx, l,
+                              unverified: isUnverifiedTokenTx(tx, userTokens: wallet.tokens));
                         },
                       ),
                     );
@@ -247,10 +249,17 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
     );
   }
 
-  Widget _buildTxItem(TxRecord tx, LocaleProvider l) {
+  Widget _buildTxItem(TxRecord tx, LocaleProvider l, {bool unverified = false}) {
     final isSent = tx.direction == 'sent';
-    final color = isSent ? AppTheme.danger : AppTheme.success;
-    final icon = isSent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
+    // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "-0.0000 BNB"
+    final call = isContractCallTx(tx);
+    // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช้เขียว "ได้รับ" — ชื่อเหรียญปลอมได้ อย่าให้ดูเหมือนเงินเข้าจริง
+    final color = unverified || call ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
+    final icon = call
+        ? Icons.link_rounded
+        : isSent
+            ? Icons.arrow_upward_rounded
+            : Icons.arrow_downward_rounded;
     final sign = isSent ? '-' : '+';
 
     final dateStr = _formatDate(tx);
@@ -261,7 +270,7 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
       decoration: adaptiveGlassCard(context, borderRadius: 16),
       child: InkWell(
         borderRadius: BorderRadius.circular(TpixRadius.md),
-        onTap: () => _showTxDetail(tx, l),
+        onTap: () => _showTxDetail(tx, l, unverified: unverified),
         child: Row(
           children: [
             // TPIX logo with direction badge
@@ -334,10 +343,14 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  '$sign${tx.amount.toStringAsFixed(4)}',
+                  call ? l.t('tx.contractCall') : '$sign${tx.amount.toStringAsFixed(4)}',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color),
                 ),
-                Text(tx.symbol, style: const TextStyle(fontSize: 10, color: AppTheme.textMuted)),
+                Text(activityTokenLabel(tx, unverified: unverified),
+                    style: const TextStyle(fontSize: 10, color: AppTheme.textMuted)),
+                if (unverified)
+                  Text(l.t('tx.unverifiedTag'),
+                      style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic)),
               ],
             ),
           ],
@@ -362,7 +375,7 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
     return '${dt.day}/${dt.month}/${dt.year}';
   }
 
-  void _showTxDetail(TxRecord tx, LocaleProvider l) {
+  void _showTxDetail(TxRecord tx, LocaleProvider l, {bool unverified = false}) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -390,11 +403,16 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
               children: [
                 tx.isTpix
                     ? const TpixCoinLogo(size: 28)
-                    : TokenAvatar(symbol: tx.symbol, size: 28, color: AppTheme.accent),
+                    : TokenAvatar(symbol: tx.symbol, size: 28, color: unverified ? AppTheme.textMuted : AppTheme.accent),
                 const SizedBox(width: TpixGap.md),
                 Text(l.t('tx.detail'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white)),
               ],
             ),
+            if (unverified) ...[
+              const SizedBox(height: TpixGap.md),
+              Text(l.t('tx.unverifiedNote'),
+                  style: const TextStyle(fontSize: 12, color: AppTheme.warm, height: 1.4)),
+            ],
             const SizedBox(height: TpixGap.xl),
             _detailRow(l.t('tx.hash'), tx.shortHash, onTap: () {
               Clipboard.setData(ClipboardData(text: tx.txHash));
@@ -404,7 +422,8 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
             }),
             _detailRow(l.t('tx.from'), tx.shortFrom),
             _detailRow(l.t('tx.to'), tx.shortTo),
-            _detailRow(l.t('tx.amount'), '${tx.amount.toStringAsFixed(6)} ${tx.symbol}'),
+            _detailRow(l.t('tx.amount'),
+                '${tx.amount.toStringAsFixed(6)} ${activityTokenLabel(tx, unverified: unverified)}'),
             if (tx.tokenAddress != null)
               _detailRow(l.t('token.contractAddress'),
                   '${tx.tokenAddress!.substring(0, 8)}...${tx.tokenAddress!.substring(tx.tokenAddress!.length - 6)}'),
@@ -463,8 +482,13 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
       child: Row(
         children: [
           Text(label, style: const TextStyle(fontSize: 13, color: AppTheme.textMuted)),
-          const Spacer(),
-          Text(value, style: const TextStyle(fontSize: 13, color: Colors.white, fontFamily: 'monospace')),
+          const SizedBox(width: TpixGap.md),
+          // Expanded — ชื่อโทเค็นที่ไม่รู้จัก + ที่อยู่สัญญายาวกว่าค่าเดิม ไม่ครอบไว้จะล้นขอบจอ
+          Expanded(
+            child: Text(value,
+                textAlign: TextAlign.end,
+                style: const TextStyle(fontSize: 13, color: Colors.white, fontFamily: 'monospace')),
+          ),
           if (onTap != null) ...[
             const SizedBox(width: TpixGap.xs),
             const Icon(Icons.copy, size: 12, color: AppTheme.textMuted),

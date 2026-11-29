@@ -11,11 +11,14 @@ class BiometricService {
 
   final LocalAuthentication _localAuth = LocalAuthentication();
 
-  /// Check if device supports biometric
+  /// มีสแกนนิ้ว/ใบหน้าที่ลงทะเบียนไว้จริงไหม
+  /// ★ เดิม canCheckBiometrics || isDeviceSupported → เครื่องที่มีแค่รหัสล็อกจอก็นับว่า "รองรับ"
+  ///   ตอนนี้ต้องมีไบโอเมตริกที่ลงทะเบียนแล้วอย่างน้อยหนึ่งแบบ (ไม่งั้นไม่เสนอสวิตช์ / ไม่ใช้ปลดล็อก)
   Future<bool> isDeviceSupported() async {
     try {
-      return await _localAuth.canCheckBiometrics ||
-          await _localAuth.isDeviceSupported();
+      if (!await _localAuth.canCheckBiometrics) return false;
+      final enrolled = await _localAuth.getAvailableBiometrics();
+      return enrolled.isNotEmpty;
     } catch (_) {
       return false;
     }
@@ -51,7 +54,9 @@ class BiometricService {
       return await _localAuth.authenticate(
         localizedReason: reason,
         options: const AuthenticationOptions(
-          biometricOnly: false,
+          // ★ เดิม false: รหัส/แพทเทิร์นล็อกจอของโทรศัพท์ใช้แทนนิ้วได้ — ใครรู้รหัสเครื่อง
+          //   ก็ปลดล็อกกระเป๋า + ผ่านด่านยืนยันธุรกรรมได้โดยไม่รู้ PIN ของกระเป๋า
+          biometricOnly: true,
           stickyAuth: true,
         ),
       );

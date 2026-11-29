@@ -24,6 +24,8 @@ extension _ObsidianActivity on _TxHistoryScreenState {
     final visible = [for (final i in feed) if (activityMatches(i, _filter, _chainFilter)) i];
     final inProgress = [for (final i in visible) if (i.inProgress) i];
     final days = groupActivityByDay([for (final i in visible) if (!i.inProgress) i]);
+    // โทเค็นที่แอปไม่รู้จัก (ชื่อปลอมได้) — ใช้รายการโทเค็นของผู้ใช้ล่าสุด ไม่รอ _ctx โหลดเสร็จ
+    bool unverified(ActivityItem it) => isUnverifiedTokenTx(it.tx, userTokens: wallet.tokens);
 
     final children = <Widget>[
       _obsHeader(l, wallet),
@@ -46,9 +48,9 @@ extension _ObsidianActivity on _TxHistoryScreenState {
           children.add(_ObsPendingCard(
               item: it,
               title: _obsTitle(it, l),
-              amount: _obsAmountText(it),
+              amount: _obsAmountText(it, unverified: unverified(it)),
               status: _obsPendingStatus(it, l),
-              onTap: () => _obsShowDetail(it, l),
+              onTap: () => _obsShowDetail(it, l, unverified: unverified(it)),
             ));
         }
         children.add(const SizedBox(height: 14));
@@ -69,7 +71,7 @@ extension _ObsidianActivity on _TxHistoryScreenState {
             verticalPadding: 4,
             dividerIndent: 70,
             dividerEndIndent: 14,
-            children: [for (final it in days[d].items) _obsRow(it, l)],
+            children: [for (final it in days[d].items) _obsRow(it, l, unverified: unverified(it))],
           ));
       }
       if (wallet.isScanning) {
@@ -244,14 +246,15 @@ extension _ObsidianActivity on _TxHistoryScreenState {
   }
 
   /// "−1,500 TPIX" / "+0.12 BNB" / "250 USDT" (บริดจ์ไม่มีเครื่องหมาย) · ไม่มีจำนวน = null
-  String? _obsAmountText(ActivityItem it) {
+  /// [unverified] = โทเค็นที่แอปไม่รู้จัก → ต่อท้ายที่อยู่สัญญาแบบย่อ (ชื่อซ้ำกันได้ ที่อยู่ไม่ซ้ำ)
+  String? _obsAmountText(ActivityItem it, {bool unverified = false}) {
     if (!it.hasAmount) return null;
     final sign = switch (it.kind) {
       ActivityKind.receive => '+',
       ActivityKind.bridge => '',
       _ => '−',
     };
-    return '$sign${activityAmountText(it)} ${it.tx.symbol}';
+    return '$sign${activityAmountText(it)} ${activityTokenLabel(it.tx, unverified: unverified)}';
   }
 
   String _obsPendingStatus(ActivityItem it, LocaleProvider l) {
@@ -289,18 +292,43 @@ extension _ObsidianActivity on _TxHistoryScreenState {
     );
   }
 
-  Widget _obsRow(ActivityItem it, LocaleProvider l) {
+  Widget _obsRow(ActivityItem it, LocaleProvider l, {bool unverified = false}) {
     final st = ObsidianStyle.of(context);
-    final amount = _obsAmountText(it);
-    final (statusText, statusColor) = _obsStatus(it, l);
+    final amount = _obsAmountText(it, unverified: unverified);
+    final (statusText, statusColor0) = _obsStatus(it, l);
     // ล้มเหลว: จำนวนสีปกติแบบ mock แต่สถานะบอกชัดว่าไม่ได้โอนออก
-    final amountColor = it.kind == ActivityKind.receive && it.status != ActivityStatus.failed
-        ? ObsidianColors.successSoft
-        : ObsidianColors.text;
-    final rowStatus = it.status == ActivityStatus.failed ? l.t('obs.act.failedRow') : statusText;
+    // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" — ชื่อเหรียญปลอมได้ อย่าให้ดูเหมือนเงินเข้าจริง
+    final amountColor = unverified
+        ? ObsidianColors.textSec
+        : it.kind == ActivityKind.receive && it.status != ActivityStatus.failed
+            ? ObsidianColors.successSoft
+            : ObsidianColors.text;
+    final statusColor = unverified ? ObsidianColors.textMuted : statusColor0;
+    final baseStatus = it.status == ActivityStatus.failed ? l.t('obs.act.failedRow') : statusText;
+    final rowStatus = unverified ? '${l.t('tx.unverifiedTag')} · $baseStatus' : baseStatus;
     final title = _obsTitle(it, l);
+    final amountColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (amount != null)
+          Text(
+            amount,
+            textAlign: TextAlign.end,
+            style: st.number(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: amountColor,
+              height: 1.4,
+            ),
+          ),
+        Text(rowStatus,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: st.ui(fontSize: 11.5, color: statusColor, height: 1.4)),
+      ],
+    );
     return ObsidianPressable(
-      onTap: () => _obsShowDetail(it, l),
+      onTap: () => _obsShowDetail(it, l, unverified: unverified),
       semanticLabel: '$title ${amount ?? ''} $rowStatus',
       pressedScale: 0.985,
       child: Padding(
@@ -324,22 +352,9 @@ extension _ObsidianActivity on _TxHistoryScreenState {
               ),
             ),
             const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (amount != null)
-                  Text(
-                    amount,
-                    style: st.number(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      color: amountColor,
-                      height: 1.4,
-                    ),
-                  ),
-                Text(rowStatus, style: st.ui(fontSize: 11.5, color: statusColor, height: 1.4)),
-              ],
-            ),
+            // โทเค็นไม่รู้จัก: จำนวน + ที่อยู่สัญญายาวกว่าปกติ → จำกัดความกว้าง ให้ขึ้นบรรทัดใหม่แทนล้นขอบ
+            // (แถวปกติคงเลย์เอาต์เดิม)
+            if (unverified) Flexible(child: amountColumn) else amountColumn,
           ],
         ),
       ),
@@ -449,20 +464,23 @@ extension _ObsidianActivity on _TxHistoryScreenState {
     return '$day · ${activityClock(t)}';
   }
 
-  void _obsShowDetail(ActivityItem it, LocaleProvider l) {
+  void _obsShowDetail(ActivityItem it, LocaleProvider l, {bool unverified = false}) {
     final tx = it.tx;
     final chain = it.chainId == null ? null : ChainConfig.byId(it.chainId!);
-    final amount = _obsAmountText(it);
-    final (statusText, statusColor) = _obsStatus(it, l);
+    final amount = _obsAmountText(it, unverified: unverified);
+    final (statusText, statusColor0) = _obsStatus(it, l);
+    final statusColor = unverified ? ObsidianColors.textMuted : statusColor0;
     ObsidianModalSheet.show<void>(
       context,
       builder: (sheetCtx) {
         final st = ObsidianStyle.of(sheetCtx);
         final amountColor = it.status == ActivityStatus.failed
             ? ObsidianColors.textMuted
-            : it.kind == ActivityKind.receive
-                ? ObsidianColors.successSoft
-                : ObsidianColors.text;
+            : unverified
+                ? ObsidianColors.textSec // โทเค็นไม่รู้จัก: ไม่ใช้เขียว "ได้รับ"
+                : it.kind == ActivityKind.receive
+                    ? ObsidianColors.successSoft
+                    : ObsidianColors.text;
         return ObsidianModalSheet(
           children: [
             const SizedBox(height: 4),
@@ -495,6 +513,7 @@ extension _ObsidianActivity on _TxHistoryScreenState {
             ],
             const SizedBox(height: 10),
             Align(alignment: Alignment.centerLeft, child: ObsidianBadge(statusText, color: statusColor)),
+            if (unverified) ObsidianNote(text: l.t('tx.unverifiedNote')),
             if (it.inProgress && it.status == ActivityStatus.confirmed && it.bridge != null)
               ObsidianNote(text: _obsPendingStatus(it, l), color: const Color(0xFFC4B5FD)),
             const SizedBox(height: 14),

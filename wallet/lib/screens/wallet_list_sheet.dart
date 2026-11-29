@@ -7,9 +7,11 @@ import '../core/themes/theme_bundle.dart';
 import '../models/wallet_info.dart';
 import '../providers/wallet_provider.dart';
 import '../services/synth_service.dart';
+import 'backup_screen.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/obsidian/obsidian_list_group.dart';
 import '../widgets/obsidian/obsidian_sheet_frame.dart';
+import '../widgets/tx_auth.dart' show authorizeTransaction;
 
 /// Bottom sheet for managing multiple wallets
 class WalletListSheet extends StatelessWidget {
@@ -445,6 +447,9 @@ class WalletListSheet extends StatelessWidget {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
+              // ลบกระเป๋า = กู้คืนไม่ได้ถ้าไม่มีวลีสำรอง → ยืนยันตัวตนก่อน (ยกเลิก/ไม่ผ่าน = ไม่ลบ)
+              final authed = await authorizeTransaction(context, reason: l.t('wallets.deleteAuthReason'));
+              if (!authed || !context.mounted) return;
               await wallet.deleteWalletBySlot(info.slot);
               if (context.mounted && wallet.walletCount == 0) {
                 Navigator.pop(context); // Close sheet
@@ -517,28 +522,85 @@ class WalletListSheet extends StatelessWidget {
     nameController.dispose();
     if (name == null || !context.mounted) return;
 
+    // จับ navigator/messenger หลักไว้ก่อน await — แผ่นรายการกระเป๋านี้ปิดระหว่างสร้างได้
+    // ★ เรื่อง 12 คำชุดใหม่ต้องแจ้งให้ได้แม้แผ่นไม่อยู่แล้ว (ใช้ context ของแผ่น = ปิดแผ่นแล้วไม่มีใครแจ้ง)
+    final nav = Navigator.of(context, rootNavigator: true);
+    final messenger = ScaffoldMessenger.of(context);
+
+    final Map<String, String> result;
     try {
       SynthService.playTap();
-      await wallet.addWallet(name: name.isEmpty ? null : name);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(l.t('wallets.created')),
-            backgroundColor: AppTheme.success,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
+      result = await wallet.addWallet(name: name.isEmpty ? null : name);
     } catch (e) {
-      if (context.mounted) {
+      if (messenger.mounted) {
         final msg = e.toString().replaceFirst('Exception: ', '');
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.showSnackBar(
           SnackBar(
             content: Text(msg.contains('Maximum') ? l.t('wallets.maxReached') : l.t('import.errorGeneral')),
             backgroundColor: AppTheme.danger,
           ),
         );
       }
+      return;
     }
+    if (messenger.mounted) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l.t('wallets.created')),
+          backgroundColor: AppTheme.success,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+
+    // เครื่องนี้ไม่เคยมี 12 คำ (เช่นเริ่มจากนำเข้ากุญแจส่วนตัว) → แอปเพิ่งสร้างชุดใหม่ให้กระเป๋าใบนี้
+    // ต้องบอกและพาไปจดก่อนใช้ ไม่งั้นผู้ใช้ไม่รู้ว่ามี seed ใหม่ ทำมือถือหาย = กู้ไม่ได้
+    final mnemonic = result['mnemonic'];
+    if (result['freshSeed'] != 'true' || mnemonic == null || !nav.mounted) return;
+    await showDialog<void>(
+      context: nav.context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        final dc = AppColors.of(ctx);
+        return AlertDialog(
+          backgroundColor: dc.card,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TpixRadius.lg)),
+          title: Text(l.t('wallets.newSeedTitle'), style: TextStyle(color: dc.text, fontSize: 18)),
+          content: Text(l.t('wallets.newSeedBody'), style: TextStyle(color: dc.textMuted, fontSize: 14, height: 1.5)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l.t('wallets.newSeedShow'),
+                  style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w700)),
+            ),
+          ],
+        );
+      },
+    );
+    if (!nav.mounted) return;
+    // ดู 12 คำ = ใส่ PIN ก่อนเสมอ กติกาเดียวกับ ตั้งค่า → สำรอง Seed Phrase (PIN อย่างเดียว ไม่รับสแกนนิ้ว)
+    // ไม่งั้นคนที่ถือเครื่องตอนแอปปลดล็อกอยู่ กด "เพิ่มกระเป๋า" แล้วเห็น 12 คำชุดใหม่ได้เลย
+    // (กระเป๋า HD ทุกใบที่สร้างต่อจากนี้ใช้คำชุดนี้) · ไม่ผ่าน/ยกเลิก = ไม่โชว์ บอกว่าเปิดดูทีหลังได้ที่หน้าตั้งค่า
+    final authed = await authorizeTransaction(
+      nav.context,
+      reason: l.t('wallets.newSeedAuthReason'),
+      allowBiometric: false,
+    );
+    if (!nav.mounted) return;
+    if (!authed) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(l.t('wallets.newSeedLater')),
+            backgroundColor: AppTheme.warm,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
+      return;
+    }
+    await nav.push(
+      MaterialPageRoute(builder: (_) => BackupScreen(mnemonic: mnemonic, viewOnly: true)),
+    );
   }
 }

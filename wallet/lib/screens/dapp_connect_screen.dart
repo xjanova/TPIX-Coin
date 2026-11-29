@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,10 +7,16 @@ import 'package:provider/provider.dart';
 import 'package:tpix_wallet/core/locale_provider.dart';
 import 'package:tpix_wallet/core/theme.dart';
 import 'package:tpix_wallet/core/themes/theme_bundle.dart';
+import 'package:tpix_wallet/models/chain_config.dart';
+import 'package:tpix_wallet/services/tx_decoder.dart';
 import 'package:tpix_wallet/services/walletconnect_service.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
+import 'package:tpix_wallet/widgets/bridge_widgets.dart' show BridgeAckTile;
+import 'package:tpix_wallet/widgets/dapp_icon.dart';
 import 'package:tpix_wallet/widgets/obsidian/obsidian.dart';
 import 'package:tpix_wallet/widgets/qr_scanner_screen.dart';
+import 'package:tpix_wallet/widgets/tx_auth.dart' show authorizeTransaction;
+import 'package:tpix_wallet/widgets/tx_warnings_box.dart';
 
 // หน้าตาธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
 part 'dapp_connect_obsidian.dart';
@@ -58,6 +65,29 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   /// ปุ่มที่กำลังทำงาน — วงหมุนขึ้นที่ปุ่มนั้น และกดปุ่มอื่นซ้ำไม่ได้
   String? _action;
 
+  /// คำขอส่งธุรกรรมเสี่ยงสูงที่ผู้ใช้ติ๊ก "ตรวจแล้ว" (id|กระเป๋า) — คำขอใหม่ / สลับกระเป๋า ต้องติ๊กใหม่
+  String? _ackedTx;
+
+  /// กล่องข้อความที่จะเซ็น (ใช้ร่วมสองธีม) — ★ เดิมตัดที่ 10 บรรทัด + "…" แต่เซ็นทั้งข้อความ (เซ็นสิ่งที่มองไม่เห็น)
+  /// ตอนนี้โชว์ครบในกล่องเลื่อนได้ · ข้อความยาวเกินกล่อง = ต้องเลื่อนอ่านจนจบก่อนปุ่มยืนยันกดได้
+  final ScrollController _msgScroll = ScrollController();
+
+  /// id คำขอที่ผู้ใช้อ่านข้อความครบแล้ว (สั้นพอดีกล่อง หรือเลื่อนถึงท้าย) — คำขอใหม่ต้องอ่านใหม่
+  int? _msgReadId;
+
+  /// id คำขอที่ข้อความยาวเกินกล่อง (โชว์บรรทัด "เลื่อนอ่านให้จบ")
+  int? _msgOverflowId;
+
+  /// กันแตะพลาด: คำขอใหม่ขึ้นมาแทนที่ (ตำแหน่งปุ่มยืนยันเดิม) → ปุ่มยืนยันกดไม่ได้ [armDelay] แรก
+  /// ★ แตะสองทีรัว ๆ ไม่ให้ทีที่สองไปยืนยันคำขอถัดไปที่ผู้ใช้ยังไม่ทันเห็น
+  static const armDelay = Duration(milliseconds: 700);
+  int? _shownRequestId;
+  int? _armedRequestId;
+  Timer? _armTimer;
+
+  /// คำขอ (ตัววัตถุ) ที่การ์ดโชว์อยู่ — ดู [_syncCard]
+  Object? _cardRequest;
+
   @override
   void initState() {
     super.initState();
@@ -73,6 +103,8 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     _live.remove(this);
     // ข้อความค้างจากรอบนี้ไม่ต้องโผล่ตอนเปิดหน้าครั้งหน้า (ไม่แจ้ง listener — ต้นไม้กำลังถูกรื้อ)
     if (_live.isEmpty) _wc.clearNotice(notify: false);
+    _msgScroll.dispose();
+    _armTimer?.cancel();
     super.dispose();
   }
 
@@ -134,7 +166,124 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     }
   }
 
+  /// ยืนยันคำขอที่การ์ดโชว์อยู่ (ใช้ร่วมสองธีม)
+  /// ส่งธุรกรรม = เงินออกจริง → ยืนยันตัวตน (PIN/สแกนนิ้ว) ก่อนเหมือนหน้าโอน · เซ็นข้อความไม่ต้อง
+  /// ไม่ผ่าน/ยกเลิก = ไม่ทำอะไร: การ์ดยังอยู่ ไม่ตอบเว็บ (ผู้ใช้กดปฏิเสธเองได้)
+  /// ★ ผูกกับ "ตัววัตถุ" คำขอที่การ์ดโชว์ตอนกด ([shown]) ไม่ใช่แค่ id: ระหว่างใส่ PIN หัวคิวเปลี่ยนได้
+  ///   (เว็บตัด session → คำขอนั้นถูกลบ) และ id ส่งซ้ำได้ → ห้ามไปยืนยันคำขออื่นที่ id ตรงกัน
+  void _approveRequest(WalletConnectService wc, Object shown, int requestId, String method) =>
+      _run('approveRequest', () async {
+        if (method == 'eth_sendTransaction') {
+          final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('wc.authReason'));
+          if (!authed || !mounted) return;
+        }
+        if (!identical(wc.pendingRequest, shown)) return;
+        await wc.approveRequest(requestId, shown: shown);
+      });
+
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
+
+  /// เรียกตอนเริ่มวาดการ์ดคำขอ (สองธีม): คำขอ "คนละตัว" กับที่โชว์ล่าสุด = ล้างสถานะของการ์ดทั้งหมด
+  /// ★ id ของคำขอเป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ — สถานะด้านล่างจำตาม id จึงติดไปถึงคำขอใหม่ที่ใช้ id เดิม:
+  ///   ข้อความยาวขึ้นมาเป็น "อ่านจบแล้ว" ปุ่มยืนยันพร้อมกดทันที ช่อง "ตรวจแล้ว" ติ๊กค้าง
+  ///   (เซ็นคำขอแรกแล้วแอปถูกพับลงเบื้องหลัง การ์ดเดิมยังอยู่ในหน้าจอ เว็บส่งคำขอใหม่ id เดิมตามมาได้)
+  ///   เทียบที่ตัววัตถุแทน — คำขอที่ค้างในคิวเป็นวัตถุเดิมตลอด คำขอที่ส่งมาใหม่เป็นวัตถุใหม่เสมอ
+  /// (เรียกระหว่าง build ได้: แค่ตั้งค่าตัวแปรก่อนการ์ดอ่าน ไม่ setState)
+  void _syncCard(Object request) {
+    if (identical(request, _cardRequest)) return;
+    _cardRequest = request;
+    _ackedTx = null;
+    _msgReadId = null;
+    _msgOverflowId = null;
+    _shownRequestId = null;
+    _armedRequestId = null;
+    _armTimer?.cancel();
+    _armTimer = null;
+  }
+
+  /// ปุ่มยืนยันของคำขอ [requestId] พร้อมกดหรือยัง — เห็นคำขอนี้ครั้งแรก = เริ่มนับ [armDelay]
+  /// (เรียกระหว่าง build ได้: ไม่ setState ตรงนี้ ตัวจับเวลาค่อย setState ทีหลัง)
+  bool _armed(int requestId) {
+    if (_shownRequestId != requestId) {
+      _shownRequestId = requestId;
+      _armTimer?.cancel();
+      _armTimer = Timer(armDelay, () {
+        if (mounted) setState(() => _armedRequestId = requestId);
+      });
+    }
+    return _armedRequestId == requestId;
+  }
+
+  /// คำขอเซ็นข้อความ/typed data ต้องอ่านข้อความครบก่อน (ธุรกรรมใช้ช่องติ๊ก "ตรวจแล้ว" ตามความเสี่ยงแทน)
+  bool _messageUnread(int requestId, TxDescription? tx) => tx == null && _msgReadId != requestId;
+
+  /// วัดกล่องข้อความหลังวาด/เลื่อน: พอดีกล่อง หรือเลื่อนถึงท้าย = อ่านครบ
+  void _measureMessage(int requestId) {
+    if (!mounted || !_msgScroll.hasClients) return;
+    final p = _msgScroll.position;
+    if (!p.hasContentDimensions) return;
+    final overflow = p.maxScrollExtent > 0;
+    final read = !overflow || p.pixels >= p.maxScrollExtent - 4;
+    final overflowId = overflow ? requestId : null;
+    final readId = read ? requestId : _msgReadId;
+    if (overflowId == _msgOverflowId && readId == _msgReadId) return;
+    setState(() {
+      _msgOverflowId = overflowId;
+      _msgReadId = readId;
+    });
+  }
+
+  /// ข้อความเต็มในกล่องสูงจำกัด + แถบเลื่อนที่เห็นตลอด · key ตาม id = คำขอใหม่เริ่มที่บนสุดเสมอ
+  Widget _messageBox(int requestId, String text, TextStyle style) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measureMessage(requestId));
+    // key ตามตัวคำขอ (ไม่ใช่ id): คำขอใหม่ที่ id ซ้ำต้องได้กล่องใหม่ เริ่มที่บนสุด —
+    // ไม่งั้นตำแหน่งเลื่อนของข้อความก่อนหน้า (เลื่อนถึงท้ายแล้ว) ติดมา ข้อความใหม่จะนับว่า "อ่านจบ" ทันที
+    return KeyedSubtree(
+      key: ObjectKey(_cardRequest),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (_) {
+            _measureMessage(requestId);
+            return false;
+          },
+          child: Scrollbar(
+            controller: _msgScroll,
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              key: ValueKey('wc-msg-$requestId'),
+              controller: _msgScroll,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 10), // ไม่ให้ตัวอักษรอยู่ใต้แถบเลื่อน
+                child: Text(text, key: const ValueKey('wc-msg-text'), style: style),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// "ข้อความยาว 1,234 ตัวอักษร — เลื่อนอ่านให้จบก่อนยืนยัน" · null = ข้อความพอดีกล่อง
+  String? _messageHint(LocaleProvider l, int requestId, String text) =>
+      _msgOverflowId == requestId ? _fill(l.t('wc.msgScrollHint'), {'n': '${text.runes.length}'}) : null;
+
+  /// "เซ็นด้วย: กระเป๋าหลัก · 0x…" — ทุกคำขอ ให้เห็นว่ากระเป๋าใบไหนจะเซ็น
+  String? _signWithText(LocaleProvider l, WcRequestView view) {
+    final signer = view.signer;
+    if (signer == null) return null;
+    return _fill(l.t('wc.signWith'), {'name': view.signerName ?? '—', 'address': signer});
+  }
+
+  String _ackKey(int requestId, WcRequestView view) => '$requestId|${view.signer?.toLowerCase()}';
+
+  /// ธุรกรรมเสี่ยงสูง (อนุญาตไม่จำกัดให้สัญญาแปลกหน้า / สิทธิ์ NFT ทั้งคอลเลกชัน / สวอปเข้ากระเป๋าอื่น)
+  /// = ปุ่มยืนยันกดได้หลังติ๊ก "ตรวจแล้ว" เท่านั้น
+  bool _needsAck(WcRequestView view) => view.decoded?.risk == TxRisk.danger;
+
+  bool _isAcked(int requestId, WcRequestView view) => _ackedTx == _ackKey(requestId, view);
+
+  void _setAck(String? key) => setState(() => _ackedTx = key);
 
   void _dismissError() => setState(() => _error = null);
 
@@ -168,22 +317,46 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
         WcRequestKind.other => view.method,
       };
 
-  String _requestBody(LocaleProvider l, WcRequestView view) {
+  /// สิ่งที่ธุรกรรมทำจริง (อ่านจาก calldata) — null = ไม่ใช่คำขอส่งธุรกรรม / อ่าน params ไม่ได้
+  TxDescription? _txDescription(LocaleProvider l, WcRequestView view) {
+    final decoded = view.decoded;
+    final chain = view.chain;
+    if (decoded == null || chain == null) return null;
+    return TxDecoder.describe(decoded, l.t, chain: chain, signer: view.signer);
+  }
+
+  /// ส่งธุรกรรม: รายละเอียดที่อ่านได้ + ปลายทาง / จำนวน / เครือข่าย / ฟังก์ชันที่เรียก (ไม่ซ่อน data อีกต่อไป)
+  String _requestBody(LocaleProvider l, WcRequestView view, [TxDescription? tx]) {
     if (view.kind != WcRequestKind.sendTransaction) return view.body;
+    final decoded = view.decoded;
+    final data = view.tx?.data;
+    final hasData = data != null && data.isNotEmpty;
+    final label = decoded?.targetName;
     return [
-      '${l.t('wc.to')}: ${view.to ?? '—'}',
+      ...?tx?.details,
+      '${l.t(hasData ? 'txr.contract' : 'wc.to')}: ${view.to ?? '—'}${label == null ? '' : ' ($label)'}',
       '${l.t('wc.value')}: ${view.value ?? '—'}',
       if (view.chainName != null) '${l.t('wc.network')}: ${view.chainName}',
+      if (hasData)
+        '${l.t('txr.function')}: ${decoded?.selector ?? '—'} · ${_fill(l.t('txr.dataBytes'), {'n': '${data.length}'})}',
     ].join('\n');
   }
 
-  /// "คำขอจาก tpix.online" — null = ไม่รู้จัก session นั้น
-  String? _requestFrom(LocaleProvider l, WalletConnectService wc) {
-    final request = wc.pendingRequest;
-    final url = request == null ? null : wc.peerOf(request.topic)?.url;
-    final host = url == null ? '' : (Uri.tryParse(url)?.host ?? '');
-    return host.isEmpty ? null : _fill(l.t('wc.requestFrom'), {'host': host});
-  }
+  /// "ค่าธรรมเนียมเครือข่ายสูงสุด: ≈ 0.000123 BNB" — [fee] ประเมินครั้งเดียวต่อคำขอ (วาดใหม่ไม่ยิง RPC ซ้ำ)
+  Widget _feeLine(
+    LocaleProvider l,
+    Future<TxFeeQuote> fee,
+    ChainConfig chain,
+    Widget Function(String text, bool problem) line,
+  ) =>
+      FutureBuilder<TxFeeQuote>(
+        future: fee,
+        builder: (_, snap) {
+          final quote = snap.data;
+          if (quote == null) return line(l.t('txr.feeEstimating'), false);
+          return line('${l.t('txr.fee')}: ${quote.text(l.t, chain)}', quote.isProblem);
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -369,7 +542,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   }
 
   /// ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
-  Widget _buildOriginInfo(LocaleProvider l, WcOrigin origin, AppColors c) {
+  Widget _buildOriginInfo(LocaleProvider l, WcOrigin origin, AppColors c, {String keyPrefix = 'wc-origin'}) {
     final danger = origin.isDanger;
     final verified = origin.level == WcOriginLevel.verified;
     final color = danger
@@ -383,7 +556,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
             ? Icons.verified_rounded
             : Icons.help_outline_rounded;
     return Container(
-      key: ValueKey(danger ? 'wc-origin-warning' : 'wc-origin-${origin.level.name}'),
+      key: ValueKey(danger ? '$keyPrefix-warning' : '$keyPrefix-${origin.level.name}'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: color.withValues(alpha: danger ? 0.12 : 0.07),
@@ -451,21 +624,18 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
         children: [
           // dApp icon
           if (peer.icons.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(TpixRadius.sm),
-              child: Image.network(
-                peer.icons.first,
+            DappIcon(
+              url: peer.icons.first,
+              size: 48,
+              radius: TpixRadius.sm,
+              placeholder: Container(
                 width: 48,
                 height: 48,
-                errorBuilder: (_, _, _) => Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(TpixRadius.sm),
-                  ),
-                  child: const Icon(Icons.language, color: AppTheme.primary),
+                decoration: BoxDecoration(
+                  color: AppTheme.primary.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(TpixRadius.sm),
                 ),
+                child: const Icon(Icons.language, color: AppTheme.primary),
               ),
             ),
           const SizedBox(height: TpixGap.md),
@@ -507,17 +677,31 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
 
   Widget _buildRequestCard(LocaleProvider l, WalletConnectService wc, AppColors c) {
     final request = wc.pendingRequest!;
+    _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
-    final from = _requestFrom(l, wc);
+    final origin = wc.pendingRequestOrigin;
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
+    final tx = _txDescription(l, view);
+    final danger = tx?.risk == TxRisk.danger;
+    final needsAck = _needsAck(view);
+    final acked = _isAcked(request.id, view);
+    final fee = wc.pendingFeeQuote;
+    final chain = view.chain;
+    final warnColor = danger ? AppTheme.danger : AppTheme.warm;
+    final body = _requestBody(l, view, tx);
+    final bodyStyle = TextStyle(color: c.textSec, fontSize: 12, fontFamily: 'monospace');
+    final hint = tx == null ? _messageHint(l, request.id, body) : null;
+    final unread = _messageUnread(request.id, tx);
+    final signWith = _signWithText(l, view);
+    final armed = _armed(request.id);
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: c.card,
         borderRadius: BorderRadius.circular(TpixRadius.md),
-        border: Border.all(color: AppTheme.warm.withValues(alpha: 0.3)),
+        border: Border.all(color: warnColor.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -538,9 +722,29 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               ),
             ],
           ),
-          if (from != null) ...[
+          if (origin != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            _buildOriginInfo(l, origin, c, keyPrefix: 'wc-req-origin'),
+          ],
+          if (signWith != null) ...[
             const SizedBox(height: TpixGap.xs),
-            Text(from, style: TextStyle(color: c.textSec, fontSize: 12.5)),
+            Text(signWith, key: const ValueKey('wc-sign-with'), style: TextStyle(color: c.textSec, fontSize: 12.5)),
+          ],
+          // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
+          if (tx != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            Text(l.t('txr.whatItDoes'), style: TextStyle(color: c.textMuted, fontSize: 11.5)),
+            const SizedBox(height: TpixGap.hair),
+            Text(
+              tx.title,
+              key: const ValueKey('wc-tx-action'),
+              style: TextStyle(
+                color: danger ? AppTheme.danger : c.text,
+                fontSize: 15,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
           const SizedBox(height: TpixGap.sm),
           Container(
@@ -550,17 +754,47 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               color: c.surface,
               borderRadius: BorderRadius.circular(TpixRadius.xs),
             ),
-            child: Text(
-              _requestBody(l, view),
-              style: TextStyle(
-                color: c.textSec,
-                fontSize: 12,
-                fontFamily: 'monospace',
-              ),
-              maxLines: 10,
-              overflow: TextOverflow.ellipsis,
-            ),
+            // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็น = ครบในกล่องเลื่อน
+            child: tx == null ? _messageBox(request.id, body, bodyStyle) : Text(body, style: bodyStyle),
           ),
+          if (hint != null) ...[
+            const SizedBox(height: TpixGap.xs),
+            Text(
+              hint,
+              key: const ValueKey('wc-msg-hint'),
+              style: TextStyle(color: unread ? AppTheme.warm : c.textMuted, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
+          if (tx != null && tx.warnings.isNotEmpty) ...[
+            const SizedBox(height: TpixGap.sm),
+            TxWarningsBox(key: const ValueKey('wc-tx-warnings'), warnings: tx.warnings, danger: danger),
+          ],
+          if (fee != null && chain != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            _feeLine(
+              l,
+              fee,
+              chain,
+              (text, problem) => Text(
+                text,
+                key: const ValueKey('wc-tx-fee'),
+                style: TextStyle(
+                  color: problem ? AppTheme.danger : c.textSec,
+                  fontSize: 12.5,
+                  fontWeight: problem ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ),
+          ],
+          if (needsAck) ...[
+            const SizedBox(height: TpixGap.xs),
+            BridgeAckTile(
+              key: const ValueKey('wc-tx-ack'),
+              value: acked,
+              onChanged: locked ? null : (v) => _setAck(v ? _ackKey(request.id, view) : null),
+              text: l.t('txr.ack'),
+            ),
+          ],
           if (more > 0) ...[
             const SizedBox(height: TpixGap.sm),
             Text(
@@ -586,7 +820,10 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   color: AppTheme.success,
                   filled: true,
                   loading: _action == 'approveRequest',
-                  onTap: locked ? null : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
+                  onTap: locked || (needsAck && !acked) || unread || !armed
+                      ? null
+                      : () => _approveRequest(wc, request, request.id, request.method),
                 ),
               ),
             ],
@@ -609,16 +846,14 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       child: Row(
         children: [
           // dApp icon
-          ClipRRect(
-            borderRadius: BorderRadius.circular(TpixRadius.sm),
-            child: peer['icon']!.isNotEmpty
-                ? Image.network(
-                    peer['icon']!,
-                    width: 40,
-                    height: 40,
-                    errorBuilder: (_, _, _) => _iconPlaceholder(),
-                  )
-                : _iconPlaceholder(),
+          DappIcon(
+            url: peer['icon'],
+            size: 40,
+            radius: TpixRadius.sm,
+            placeholder: ClipRRect(
+              borderRadius: BorderRadius.circular(TpixRadius.sm),
+              child: _iconPlaceholder(),
+            ),
           ),
           const SizedBox(width: TpixGap.md),
           Expanded(
