@@ -280,6 +280,11 @@ extension _DAppObsidian on _DAppConnectScreenState {
     final acked = _isAcked(request.id, view);
     final fee = wc.pendingFeeQuote;
     final chain = view.chain;
+    final body = _requestBody(l, view, tx);
+    final bodyStyle = st.mono(fontSize: 12, color: ObsidianColors.textSoft, height: 1.5);
+    final hint = tx == null ? _messageHint(l, request.id, body) : null;
+    final unread = _messageUnread(request.id, tx);
+    final signWith = _signWithText(l, view);
     return ObsidianPanel(
       surface: ObsidianCards.tinted(danger ? ObsidianColors.danger : ObsidianColors.orange, radius: 22),
       padding: const EdgeInsets.all(16),
@@ -302,6 +307,14 @@ extension _DAppObsidian on _DAppConnectScreenState {
             const SizedBox(height: 4),
             Text(from, style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
           ],
+          if (signWith != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              signWith,
+              key: const ValueKey('wc-sign-with'),
+              style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec),
+            ),
+          ],
           // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
           if (tx != null) ...[
             const SizedBox(height: 10),
@@ -323,15 +336,22 @@ extension _DAppObsidian on _DAppConnectScreenState {
             painter: ObsidianSurfacePainter(ObsidianSurface.field.copyWith(radius: 14)),
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: Text(
-                _requestBody(l, view, tx),
-                // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็นยาวได้ไม่จำกัด ตัดที่ 10 บรรทัด
-                maxLines: tx == null ? 10 : null,
-                overflow: tx == null ? TextOverflow.ellipsis : null,
-                style: st.mono(fontSize: 12, color: ObsidianColors.textSoft, height: 1.5),
-              ),
+              // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็น = ครบในกล่องเลื่อน
+              child: tx == null ? _messageBox(request.id, body, bodyStyle) : Text(body, style: bodyStyle),
             ),
           ),
+          if (hint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              hint,
+              key: const ValueKey('wc-msg-hint'),
+              style: st.ui(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: unread ? ObsidianColors.orange : ObsidianColors.textMuted,
+              ),
+            ),
+          ],
           if (tx != null && tx.warnings.isNotEmpty) ...[
             const SizedBox(height: 10),
             ObsidianNotice(
@@ -392,8 +412,8 @@ extension _DAppObsidian on _DAppConnectScreenState {
                   label: l.t('wc.confirm'),
                   height: 52,
                   loading: _action == 'approveRequest',
-                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
-                  onPressed: locked || (needsAck && !acked)
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
+                  onPressed: locked || (needsAck && !acked) || unread
                       ? null
                       : () => _approveRequest(wc, request.id, request.method),
                 ),

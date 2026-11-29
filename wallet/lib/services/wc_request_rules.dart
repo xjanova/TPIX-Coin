@@ -142,14 +142,42 @@ class WcRequestRules {
     return null;
   }
 
+  /// ที่อยู่จากบัญชีแบบ CAIP-10 ("eip155:56:0xabc…") — ไม่ใช่ eip155 / ผิดรูป = null
+  static String? caipAddress(String account) {
+    final parts = account.split(':');
+    if (parts.length != 3 || parts[0] != 'eip155') return null;
+    return _addressShape.hasMatch(parts[2]) ? parts[2] : null;
+  }
+
+  /// กระเป๋า [signer] เซ็นคำขอของ session นี้ได้ไหม — ต้องเป็นหนึ่งในบัญชี eip155 ที่ session อนุมัติไว้
+  /// ★ เดิมคำขอที่ไม่ระบุที่อยู่ (personal_sign พารามิเตอร์เดียว / ส่งธุรกรรมไม่มี from) เซ็นด้วยใบที่เปิดอยู่
+  ///   "ตอนนี้" เสมอ ทั้งที่ session อนุมัติไว้กับอีกใบ — เว็บที่เชื่อมไว้กับใบเล็ก ๆ ได้ลายเซ็นของใบหลักไป
+  /// [sessionAccounts] null/ว่าง = ไม่เจอ session → ไม่ผ่าน · [expected] = ใบที่ session รอ (null = ไม่รู้)
+  static ({bool allowed, String? expected}) sessionAllows({
+    required Iterable<String>? sessionAccounts,
+    required String? signer,
+  }) {
+    final addresses = <String>[
+      for (final a in sessionAccounts ?? const <String>[]) ?caipAddress(a),
+    ];
+    final expected = addresses.isEmpty ? null : addresses.first;
+    if (signer == null || addresses.isEmpty) return (allowed: false, expected: expected);
+    final s = signer.toLowerCase();
+    if (addresses.any((a) => a.toLowerCase() == s)) return (allowed: true, expected: null);
+    return (allowed: false, expected: expected);
+  }
+
   /// ตัดสินคำขอที่เพิ่งเข้ามา: ตอบเอง หรือเข้าคิวให้ผู้ใช้ยืนยัน
   /// [chainId] = เชนของคำขอ (eip155:56) — ส่งธุรกรรมบนเชนที่แอปไม่รองรับ ตอบปฏิเสธเลย (null = ไม่ตรวจเชน)
+  /// [checkSession] true = กระเป๋าที่เปิดอยู่ต้องอยู่ใน [sessionAccounts] (ดู [sessionAllows])
   static WcIntake decideIntake({
     required String method,
     required dynamic params,
     required Set<int> supportedChainIds,
     required String? activeAddress,
     String? chainId,
+    bool checkSession = false,
+    Iterable<String>? sessionAccounts,
   }) {
     final chainAnswer = chainAutoAnswer(method, params, supportedChainIds);
     if (chainAnswer != null) return chainAnswer;
@@ -161,6 +189,12 @@ class WcRequestRules {
     final expected = walletChangedExpected(requested: requested.address, active: activeAddress);
     if (expected != null) {
       return WcAutoReject(code: walletChangedCode, message: walletChangedMessage, walletExpected: expected);
+    }
+    if (checkSession) {
+      final bound = sessionAllows(sessionAccounts: sessionAccounts, signer: activeAddress);
+      if (!bound.allowed) {
+        return WcAutoReject(code: walletChangedCode, message: walletChangedMessage, walletExpected: bound.expected);
+      }
     }
     // ธุรกรรมที่อ่านไม่ออก (ไม่มีปลายทาง / ตัวเลขหรือ data ผิดรูป) — ตอบเว็บเลย ไม่ขึ้นการ์ดที่ผู้ใช้ตรวจไม่ได้
     if (method == 'eth_sendTransaction') {
@@ -408,6 +442,9 @@ class WcRequestView {
   /// กระเป๋าที่จะเซ็น (ใบที่เปิดอยู่)
   final String? signer;
 
+  /// ชื่อของกระเป๋าที่จะเซ็น — โชว์บนการ์ดทุกคำขอ ("เซ็นด้วย: …") · null = ไม่รู้ชื่อ
+  final String? signerName;
+
   const WcRequestView({
     required this.kind,
     required this.method,
@@ -419,6 +456,7 @@ class WcRequestView {
     this.tx,
     this.decoded,
     this.signer,
+    this.signerName,
   });
 
   /// [userTokens] = โทเค็นที่ผู้ใช้เพิ่มไว้ (ชื่อ/ทศนิยมของสัญญาที่แอปไม่ได้ติดมา) · [signer] = กระเป๋าที่เปิดอยู่
@@ -429,6 +467,7 @@ class WcRequestView {
     required String chainId,
     Iterable<TokenInfo> userTokens = const [],
     String? signer,
+    String? signerName,
     Map<String, String> knownContracts = const {},
     Set<String> wrappedNatives = const {},
   }) {
@@ -445,6 +484,7 @@ class WcRequestView {
           chainName: chain?.name,
           chain: chain,
           signer: signer,
+          signerName: signerName,
         );
       case 'eth_sendTransaction':
         final tx = WcTxParams.parse(params);
@@ -459,6 +499,7 @@ class WcRequestView {
           chain: chain,
           tx: tx,
           signer: signer,
+          signerName: signerName,
           decoded: tx == null || chain == null
               ? null
               : TxDecoder.decode(
@@ -482,6 +523,7 @@ class WcRequestView {
           chainName: chain?.name,
           chain: chain,
           signer: signer,
+          signerName: signerName,
         );
       default:
         return WcRequestView(
@@ -491,6 +533,7 @@ class WcRequestView {
           chainName: chain?.name,
           chain: chain,
           signer: signer,
+          signerName: signerName,
         );
     }
   }

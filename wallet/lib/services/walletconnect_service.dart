@@ -25,10 +25,15 @@ import 'package:tpix_wallet/services/wc_request_rules.dart';
 ///    สลับ/เพิ่มเชน + คำขอที่ตอบได้เลย (params เสีย / ขอกระเป๋าอื่น) ตอบเองไม่ขึ้นการ์ด
 /// 6. Wallet signs and responds — ถ้ามาจากลิงก์ของเบราว์เซอร์ ส่งเสร็จแล้วพากลับเบราว์เซอร์ ([WcVisit])
 class WalletConnectService extends ChangeNotifier {
-  /// [moveToBack] / [clock] ให้เทสต์ใส่ของปลอมได้ — แอปจริงใช้ค่าเริ่มต้น
-  WalletConnectService({Future<bool> Function()? moveToBack, DateTime Function()? clock})
-      : _moveToBack = moveToBack ?? AppReturn.moveToBack,
-        _clock = clock ?? DateTime.now;
+  /// [moveToBack] / [clock] / [sessionAccounts] ให้เทสต์ใส่ของปลอมได้ — แอปจริงใช้ค่าเริ่มต้น
+  /// [sessionAccounts] = บัญชี CAIP-10 ที่ session อนุมัติไว้ (topic → accounts · null = ไม่เจอ session)
+  WalletConnectService({
+    Future<bool> Function()? moveToBack,
+    DateTime Function()? clock,
+    List<String>? Function(String topic)? sessionAccounts,
+  })  : _moveToBack = moveToBack ?? AppReturn.moveToBack,
+        _clock = clock ?? DateTime.now,
+        _sessionAccountsLookup = sessionAccounts;
 
   // ================================================================
   //  Constants
@@ -87,6 +92,23 @@ class WalletConnectService extends ChangeNotifier {
 
   final Future<bool> Function() _moveToBack;
   final DateTime Function() _clock;
+  final List<String>? Function(String topic)? _sessionAccountsLookup;
+
+  /// บัญชีที่ session นี้อนุมัติไว้ตอนเชื่อมต่อ (`eip155:<chain>:<address>`) — null = ไม่เจอ session
+  List<String>? _sessionAccounts(String topic) {
+    final lookup = _sessionAccountsLookup;
+    if (lookup != null) return lookup(topic);
+    try {
+      return _walletKit?.sessions.get(topic)?.namespaces['eip155']?.accounts;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// กระเป๋าที่เปิดอยู่เซ็นคำขอของ session [topic] ได้ไหม (ดู [WcRequestRules.sessionAllows])
+  @visibleForTesting
+  ({bool allowed, String? expected}) debugSessionBinding(String topic, String? signer) =>
+      WcRequestRules.sessionAllows(sessionAccounts: _sessionAccounts(topic), signer: signer);
 
   ReownWalletKit? _walletKit;
   WalletProvider? _walletProvider;
@@ -534,6 +556,9 @@ class WalletConnectService extends ChangeNotifier {
       supportedChainIds: _supportedChainIds,
       activeAddress: _walletProvider?.address,
       chainId: event.chainId,
+      // เซ็นได้เฉพาะกระเป๋าที่ session นี้อนุมัติไว้ (คำขอที่ไม่ระบุที่อยู่ก็ตรวจ)
+      checkSession: true,
+      sessionAccounts: _sessionAccounts(event.topic),
     );
     switch (intake) {
       case WcAutoOk(:final chainChanged):
@@ -656,12 +681,17 @@ class WalletConnectService extends ChangeNotifier {
     // เช็กอีกรอบตอนกด — ผู้ใช้อาจสลับกระเป๋าหลังคำขอเข้ามา
     final requested = WcRequestRules.requestedAddress(request.method, request.params).address;
     final expected = WcRequestRules.walletChangedExpected(requested: requested, active: wallet.address);
-    if (expected != null) {
+    // และกระเป๋าที่เปิดอยู่ต้องเป็นใบที่ session อนุมัติไว้ (สลับใบหลังคำขอเข้าคิว = ไม่เซ็น)
+    final bound = expected != null
+        ? null
+        : WcRequestRules.sessionAllows(sessionAccounts: _sessionAccounts(request.topic), signer: wallet.address);
+    if (expected != null || (bound != null && !bound.allowed)) {
       response = JsonRpcResponse(
         id: request.id,
         error: const JsonRpcError(code: WcRequestRules.walletChangedCode, message: WcRequestRules.walletChangedMessage),
       );
-      notice = _walletChangedNotice(expected);
+      final shown = expected ?? bound?.expected;
+      notice = shown == null ? const WcNotice('wc.requestFailed') : _walletChangedNotice(shown);
     } else {
       try {
         final result = await _execute(request, wallet);
@@ -879,6 +909,7 @@ class WalletConnectService extends ChangeNotifier {
       chainId: request.chainId,
       userTokens: wallet?.tokens ?? const [],
       signer: wallet?.address,
+      signerName: wallet?.activeWallet?.name,
       knownContracts: hints.contracts,
       wrappedNatives: hints.wrapped,
     );
@@ -943,6 +974,13 @@ class WalletConnectService extends ChangeNotifier {
   /// เทสต์: ใส่คำขอเชื่อมต่อเข้าคิวเหมือน SDK ส่งมา (ไม่ต้องมี relay จริง)
   @visibleForTesting
   void debugAddProposal(SessionProposalEvent event) => _handleSessionProposal(event);
+
+  /// เทสต์: ใส่คำขอเซ็นเข้าคิวตรง ๆ (ข้ามการตรวจตอนรับ — ต้องใช้ SDK) ไว้ดูการ์ดคำขอ
+  @visibleForTesting
+  void debugAddRequest(SessionRequestEvent event) {
+    _requests.add(event);
+    _notify();
+  }
 
   // ================================================================
   //  Cleanup

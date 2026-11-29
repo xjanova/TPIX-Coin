@@ -66,6 +66,16 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   /// คำขอส่งธุรกรรมเสี่ยงสูงที่ผู้ใช้ติ๊ก "ตรวจแล้ว" (id|กระเป๋า) — คำขอใหม่ / สลับกระเป๋า ต้องติ๊กใหม่
   String? _ackedTx;
 
+  /// กล่องข้อความที่จะเซ็น (ใช้ร่วมสองธีม) — ★ เดิมตัดที่ 10 บรรทัด + "…" แต่เซ็นทั้งข้อความ (เซ็นสิ่งที่มองไม่เห็น)
+  /// ตอนนี้โชว์ครบในกล่องเลื่อนได้ · ข้อความยาวเกินกล่อง = ต้องเลื่อนอ่านจนจบก่อนปุ่มยืนยันกดได้
+  final ScrollController _msgScroll = ScrollController();
+
+  /// id คำขอที่ผู้ใช้อ่านข้อความครบแล้ว (สั้นพอดีกล่อง หรือเลื่อนถึงท้าย) — คำขอใหม่ต้องอ่านใหม่
+  int? _msgReadId;
+
+  /// id คำขอที่ข้อความยาวเกินกล่อง (โชว์บรรทัด "เลื่อนอ่านให้จบ")
+  int? _msgOverflowId;
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +91,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     _live.remove(this);
     // ข้อความค้างจากรอบนี้ไม่ต้องโผล่ตอนเปิดหน้าครั้งหน้า (ไม่แจ้ง listener — ต้นไม้กำลังถูกรื้อ)
     if (_live.isEmpty) _wc.clearNotice(notify: false);
+    _msgScroll.dispose();
     super.dispose();
   }
 
@@ -154,6 +165,62 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       });
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
+
+  /// คำขอเซ็นข้อความ/typed data ต้องอ่านข้อความครบก่อน (ธุรกรรมใช้ช่องติ๊ก "ตรวจแล้ว" ตามความเสี่ยงแทน)
+  bool _messageUnread(int requestId, TxDescription? tx) => tx == null && _msgReadId != requestId;
+
+  /// วัดกล่องข้อความหลังวาด/เลื่อน: พอดีกล่อง หรือเลื่อนถึงท้าย = อ่านครบ
+  void _measureMessage(int requestId) {
+    if (!mounted || !_msgScroll.hasClients) return;
+    final p = _msgScroll.position;
+    if (!p.hasContentDimensions) return;
+    final overflow = p.maxScrollExtent > 0;
+    final read = !overflow || p.pixels >= p.maxScrollExtent - 4;
+    final overflowId = overflow ? requestId : null;
+    final readId = read ? requestId : _msgReadId;
+    if (overflowId == _msgOverflowId && readId == _msgReadId) return;
+    setState(() {
+      _msgOverflowId = overflowId;
+      _msgReadId = readId;
+    });
+  }
+
+  /// ข้อความเต็มในกล่องสูงจำกัด + แถบเลื่อนที่เห็นตลอด · key ตาม id = คำขอใหม่เริ่มที่บนสุดเสมอ
+  Widget _messageBox(int requestId, String text, TextStyle style) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measureMessage(requestId));
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 220),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (_) {
+          _measureMessage(requestId);
+          return false;
+        },
+        child: Scrollbar(
+          controller: _msgScroll,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            key: ValueKey('wc-msg-$requestId'),
+            controller: _msgScroll,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 10), // ไม่ให้ตัวอักษรอยู่ใต้แถบเลื่อน
+              child: Text(text, key: const ValueKey('wc-msg-text'), style: style),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// "ข้อความยาว 1,234 ตัวอักษร — เลื่อนอ่านให้จบก่อนยืนยัน" · null = ข้อความพอดีกล่อง
+  String? _messageHint(LocaleProvider l, int requestId, String text) =>
+      _msgOverflowId == requestId ? _fill(l.t('wc.msgScrollHint'), {'n': '${text.runes.length}'}) : null;
+
+  /// "เซ็นด้วย: กระเป๋าหลัก · 0x…" — ทุกคำขอ ให้เห็นว่ากระเป๋าใบไหนจะเซ็น
+  String? _signWithText(LocaleProvider l, WcRequestView view) {
+    final signer = view.signer;
+    if (signer == null) return null;
+    return _fill(l.t('wc.signWith'), {'name': view.signerName ?? '—', 'address': signer});
+  }
 
   String _ackKey(int requestId, WcRequestView view) => '$requestId|${view.signer?.toLowerCase()}';
 
@@ -579,6 +646,11 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     final fee = wc.pendingFeeQuote;
     final chain = view.chain;
     final warnColor = danger ? AppTheme.danger : AppTheme.warm;
+    final body = _requestBody(l, view, tx);
+    final bodyStyle = TextStyle(color: c.textSec, fontSize: 12, fontFamily: 'monospace');
+    final hint = tx == null ? _messageHint(l, request.id, body) : null;
+    final unread = _messageUnread(request.id, tx);
+    final signWith = _signWithText(l, view);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -610,6 +682,10 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
             const SizedBox(height: TpixGap.xs),
             Text(from, style: TextStyle(color: c.textSec, fontSize: 12.5)),
           ],
+          if (signWith != null) ...[
+            const SizedBox(height: TpixGap.xs),
+            Text(signWith, key: const ValueKey('wc-sign-with'), style: TextStyle(color: c.textSec, fontSize: 12.5)),
+          ],
           // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
           if (tx != null) ...[
             const SizedBox(height: TpixGap.sm),
@@ -634,18 +710,17 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               color: c.surface,
               borderRadius: BorderRadius.circular(TpixRadius.xs),
             ),
-            child: Text(
-              _requestBody(l, view, tx),
-              style: TextStyle(
-                color: c.textSec,
-                fontSize: 12,
-                fontFamily: 'monospace',
-              ),
-              // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็นยาวได้ไม่จำกัด ตัดที่ 10 บรรทัด
-              maxLines: tx == null ? 10 : null,
-              overflow: tx == null ? TextOverflow.ellipsis : null,
-            ),
+            // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็น = ครบในกล่องเลื่อน
+            child: tx == null ? _messageBox(request.id, body, bodyStyle) : Text(body, style: bodyStyle),
           ),
+          if (hint != null) ...[
+            const SizedBox(height: TpixGap.xs),
+            Text(
+              hint,
+              key: const ValueKey('wc-msg-hint'),
+              style: TextStyle(color: unread ? AppTheme.warm : c.textMuted, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
           if (tx != null && tx.warnings.isNotEmpty) ...[
             const SizedBox(height: TpixGap.sm),
             TxWarningsBox(key: const ValueKey('wc-tx-warnings'), warnings: tx.warnings, danger: danger),
@@ -701,8 +776,8 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   color: AppTheme.success,
                   filled: true,
                   loading: _action == 'approveRequest',
-                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
-                  onTap: locked || (needsAck && !acked)
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
+                  onTap: locked || (needsAck && !acked) || unread
                       ? null
                       : () => _approveRequest(wc, request.id, request.method),
                 ),
