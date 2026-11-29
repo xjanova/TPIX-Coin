@@ -204,6 +204,22 @@ class TxDecoded {
     if (t != null && t.known && t.bundled && t.address.toLowerCase() == target.toLowerCase()) return t.symbol;
     return null;
   }
+
+  /// แถวประวัติที่ควรบันทึกแทน "ส่ง 0 <เหรียญหลัก> ให้สัญญา" (รูปเดียวกับ TxHistoryOverride ของ WalletService)
+  /// = "ส่ง 25 USDT ให้ผู้รับ" · null = บันทึกแบบเดิม (แถวมูลค่า 0 หน้าประวัติขึ้นว่า "เรียกสัญญา")
+  /// เฉพาะ transfer ของโทเค็นที่แอปรู้ชื่อ/ทศนิยม ไม่มีเหรียญหลักติดไป และไม่มีคำเตือนว่าอ่านผิดรูป/ชื่อเลียนแบบ
+  ({String to, BigInt value, String? tokenAddress, String? symbol, int? decimals})? get historyRow {
+    final t = token;
+    final recipient = counterparty;
+    final units = amount;
+    if (kind != TxActionKind.tokenTransfer || t == null || !t.known || recipient == null || units == null) {
+      return null;
+    }
+    if (value != BigInt.zero) return null;
+    const unsafe = {TxWarning.malformed, TxWarning.nonCanonical, TxWarning.lookalikeToken};
+    if (warnings.any(unsafe.contains)) return null;
+    return (to: recipient, value: units, tokenAddress: t.address, symbol: t.symbol, decimals: t.decimals);
+  }
 }
 
 /// ข้อความที่โชว์บนการ์ด/หน้ายืนยัน (แปลตามภาษาแอปแล้ว)

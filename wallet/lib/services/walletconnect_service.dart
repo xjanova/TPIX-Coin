@@ -9,7 +9,7 @@ import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
 import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
-import 'package:tpix_wallet/services/tx_decoder.dart' show TxFeeQuote, TxFeeState;
+import 'package:tpix_wallet/services/tx_decoder.dart' show TxDecoder, TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
@@ -819,6 +819,16 @@ class WalletConnectService extends ChangeNotifier {
       throw const _WcRequestError(4901, 'Chain not supported');
     }
     final chain = ChainConfig.byId(chainIdNum);
+    // ประวัติ: โอนโทเค็นที่รู้จัก = "ส่ง 25 USDT ให้ผู้รับ" ไม่ใช่ "ส่ง 0 BNB ให้สัญญา"
+    // (approve / อื่น ๆ บันทึกมูลค่า 0 ตามเดิม — หน้าประวัติขึ้นว่า "เรียกสัญญา")
+    final history = TxDecoder.decode(
+      chainId: chainIdNum,
+      to: tx.to,
+      value: tx.value,
+      data: tx.data,
+      signer: wallet.address,
+      userTokens: wallet.tokens,
+    ).historyRow;
 
     return wallet.sendEvmTransaction(
       rpcUrl: chain.rpcUrl,
@@ -831,6 +841,7 @@ class WalletConnectService extends ChangeNotifier {
       gasPrice: chain.isGasless ? BigInt.zero : null,
       // เว็บระบุ from มา = ต้องเป็นใบนี้ตอนเซ็นจริง (สลับกระเป๋าระหว่างส่ง → WalletChangedException)
       expectedFrom: tx.from,
+      historyAs: history,
     );
   }
 

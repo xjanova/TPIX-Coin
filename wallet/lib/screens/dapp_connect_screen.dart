@@ -12,6 +12,7 @@ import 'package:tpix_wallet/services/tx_decoder.dart';
 import 'package:tpix_wallet/services/walletconnect_service.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
 import 'package:tpix_wallet/widgets/bridge_widgets.dart' show BridgeAckTile;
+import 'package:tpix_wallet/widgets/dapp_icon.dart';
 import 'package:tpix_wallet/widgets/obsidian/obsidian.dart';
 import 'package:tpix_wallet/widgets/qr_scanner_screen.dart';
 import 'package:tpix_wallet/widgets/tx_auth.dart' show authorizeTransaction;
@@ -631,21 +632,18 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
         children: [
           // dApp icon
           if (peer.icons.isNotEmpty)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(TpixRadius.sm),
-              child: Image.network(
-                peer.icons.first,
+            DappIcon(
+              url: peer.icons.first,
+              size: 48,
+              radius: TpixRadius.sm,
+              placeholder: Container(
                 width: 48,
                 height: 48,
-                errorBuilder: (_, _, _) => Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: AppTheme.primary.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(TpixRadius.sm),
-                  ),
-                  child: const Icon(Icons.language, color: AppTheme.primary),
+                decoration: BoxDecoration(
+                  color: AppTheme.primary.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(TpixRadius.sm),
                 ),
+                child: const Icon(Icons.language, color: AppTheme.primary),
               ),
             ),
           const SizedBox(height: TpixGap.md),
@@ -856,16 +854,14 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       child: Row(
         children: [
           // dApp icon
-          ClipRRect(
-            borderRadius: BorderRadius.circular(TpixRadius.sm),
-            child: peer['icon']!.isNotEmpty
-                ? Image.network(
-                    peer['icon']!,
-                    width: 40,
-                    height: 40,
-                    errorBuilder: (_, _, _) => _iconPlaceholder(),
-                  )
-                : _iconPlaceholder(),
+          DappIcon(
+            url: peer['icon'],
+            size: 40,
+            radius: TpixRadius.sm,
+            placeholder: ClipRRect(
+              borderRadius: BorderRadius.circular(TpixRadius.sm),
+              child: _iconPlaceholder(),
+            ),
           ),
           const SizedBox(width: TpixGap.md),
           Expanded(

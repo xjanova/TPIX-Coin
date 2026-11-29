@@ -251,9 +251,15 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
 
   Widget _buildTxItem(TxRecord tx, LocaleProvider l, {bool unverified = false}) {
     final isSent = tx.direction == 'sent';
+    // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "-0.0000 BNB"
+    final call = isContractCallTx(tx);
     // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช้เขียว "ได้รับ" — ชื่อเหรียญปลอมได้ อย่าให้ดูเหมือนเงินเข้าจริง
-    final color = unverified ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
-    final icon = isSent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
+    final color = unverified || call ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
+    final icon = call
+        ? Icons.link_rounded
+        : isSent
+            ? Icons.arrow_upward_rounded
+            : Icons.arrow_downward_rounded;
     final sign = isSent ? '-' : '+';
 
     final dateStr = _formatDate(tx);
@@ -337,7 +343,7 @@ class _TxHistoryScreenState extends State<TxHistoryScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  '$sign${tx.amount.toStringAsFixed(4)}',
+                  call ? l.t('tx.contractCall') : '$sign${tx.amount.toStringAsFixed(4)}',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color),
                 ),
                 Text(activityTokenLabel(tx, unverified: unverified),

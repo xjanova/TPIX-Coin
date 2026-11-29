@@ -161,11 +161,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
       height: size,
       child: Icon3D(ObsidianIcons.link, size: size),
     );
-    if (url == null || url.isEmpty) return placeholder;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size * 0.28),
-      child: Image.network(url, width: size, height: size, fit: BoxFit.cover, errorBuilder: (_, _, _) => placeholder),
-    );
+    return DappIcon(url: url, size: size, radius: size * 0.28, placeholder: placeholder);
   }
 
   /// แตะเพื่อปิดข้อความ

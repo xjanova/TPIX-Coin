@@ -23,6 +23,25 @@ class TokenLogoCache {
       );
 }
 
+/// แคชไอคอน dApp (จาก metadata ของ WalletConnect — เว็บตั้ง URL เองได้ทุกอย่าง)
+///
+/// ★ เดิม Image.network ตรง ๆ: ลิงก์ http ข้อความเปิด, ไฟล์ใหญ่แค่ไหนก็โหลด+ถอดเต็มขนาด,
+///   และยิงทุกครั้งที่หน้าวาดใหม่ — ใช้กติกาเดียวกับโลโก้โทเค็น (https เท่านั้น ≤ 512 KB) แยกแคชกัน
+class DappIconCache {
+  static const key = 'tpixDappIcons';
+
+  static CacheManager? _instance;
+
+  static CacheManager get instance => _instance ??= CacheManager(
+        Config(
+          key,
+          stalePeriod: const Duration(days: 7),
+          maxNrOfCacheObjects: 100,
+          fileService: _CappedHttpFileService(),
+        ),
+      );
+}
+
 class _CappedHttpFileService extends HttpFileService {
   @override
   Future<FileServiceResponse> get(String url, {Map<String, String>? headers}) async {

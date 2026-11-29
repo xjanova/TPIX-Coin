@@ -1588,11 +1588,19 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             final isSent = tx.direction == 'sent';
             // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" — ชื่อเหรียญปลอมได้
             final unverified = isUnverifiedTokenTx(tx, userTokens: wallet.tokens);
-            final color = unverified ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
-            final icon = isSent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
+            // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "-0.00 BNB"
+            final call = isContractCallTx(tx);
+            final color = unverified || call ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
+            final icon = call
+                ? Icons.link_rounded
+                : isSent
+                    ? Icons.arrow_upward_rounded
+                    : Icons.arrow_downward_rounded;
             final sign = isSent ? '-' : '+';
             final amountText = Text(
-              '$sign${tx.amount.toStringAsFixed(2)} ${activityTokenLabel(tx, unverified: unverified)}',
+              call
+                  ? l.t('tx.contractCall')
+                  : '$sign${tx.amount.toStringAsFixed(2)} ${activityTokenLabel(tx, unverified: unverified)}',
               textAlign: TextAlign.end,
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
             );

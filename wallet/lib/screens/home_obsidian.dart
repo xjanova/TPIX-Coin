@@ -755,17 +755,21 @@ extension _ObsidianHome on _HomeScreenState {
 
   Widget _obsTxRow(TxRecord tx, ObsidianStyle st, LocaleProvider l, {bool unverified = false}) {
     final sent = tx.direction == 'sent';
+    // เหรียญหลักมูลค่า 0 (approve ฯลฯ) = "เรียกสัญญา" ไม่ใช่ "−0 BNB"
+    final call = isContractCallTx(tx);
     // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" และไม่ยืมโลโก้ตามชื่อ (ชื่อ "USDT" ปลอมได้)
     final color = tx.status == 'failed'
         ? ObsidianColors.textMuted
-        : unverified
+        : unverified || call
             ? ObsidianColors.textSec
             : sent
                 ? ObsidianColors.dangerSoft
                 : ObsidianColors.successSoft;
     final logo = unverified ? null : ObsidianLogos.forSymbol(tx.symbol);
     final amountText = Text(
-      '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${activityTokenLabel(tx, unverified: unverified)}',
+      call
+          ? l.t('tx.contractCall')
+          : '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${activityTokenLabel(tx, unverified: unverified)}',
       textAlign: TextAlign.end,
       style: st.number(fontSize: 14, fontWeight: FontWeight.w600, color: color),
     );
@@ -795,7 +799,7 @@ extension _ObsidianHome on _HomeScreenState {
                     height: 16,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: unverified
+                      color: unverified || call
                           ? ObsidianColors.textMuted
                           : sent
                               ? ObsidianColors.danger
@@ -803,7 +807,11 @@ extension _ObsidianHome on _HomeScreenState {
                       border: Border.all(color: ObsidianColors.ground, width: 1.5),
                     ),
                     child: Icon(
-                      sent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                      call
+                          ? Icons.link_rounded
+                          : sent
+                              ? Icons.arrow_upward_rounded
+                              : Icons.arrow_downward_rounded,
                       color: Colors.white,
                       size: 10,
                     ),

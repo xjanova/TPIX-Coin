@@ -247,6 +247,10 @@ bool _isZero(String v) {
   }
 }
 
+/// แถวเหรียญหลักมูลค่า 0 = เรียกสัญญา (approve, สวอปโทเค็น→x ฯลฯ) ไม่ใช่ "ส่ง 0 BNB"
+/// ทุกหน้าที่วาดแถวประวัติใช้ตัวนี้ตัวเดียว
+bool isContractCallTx(TxRecord tx) => tx.tokenAddress == null && _isZero(tx.value);
+
 ActivityItem describeActivity(TxRecord tx, ActivityContext ctx) {
   final hash = tx.txHash.toLowerCase();
   final to = tx.toAddress.toLowerCase();
@@ -260,7 +264,7 @@ ActivityItem describeActivity(TxRecord tx, ActivityContext ctx) {
   } else if (tx.direction == 'sent' && ctx.routerChains.containsKey(to)) {
     kind = ActivityKind.swap;
     chain = ctx.routerChains[to];
-  } else if (tx.tokenAddress == null && _isZero(tx.value)) {
+  } else if (isContractCallTx(tx)) {
     kind = ActivityKind.contract;
   } else {
     kind = tx.direction == 'sent' ? ActivityKind.send : ActivityKind.receive;

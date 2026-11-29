@@ -709,6 +709,8 @@ class PeerSignService {
         // เชนไม่มีค่าแก๊ส (TPIX) ส่งที่ราคา 0 เหมือนทุกทางในแอป — ตรงกับ "ไม่มีค่าธรรมเนียม" บนหน้ายืนยัน
         gasPrice: txChain.isGasless ? BigInt.zero : null,
         expectedFrom: signer.address,
+        // โอนโทเค็นที่รู้จัก = "ส่ง 25 USDT ให้ผู้รับ" ไม่ใช่ "ส่ง 0 BNB ให้สัญญา"
+        historyAs: decoded.historyRow,
       );
       await _sendCallback(cbUri, nonce: nonce, txHash: txHash, address: signer.address);
       await _logSign(
@@ -1111,6 +1113,7 @@ class PeerSignService {
       backgroundColor: Colors.transparent,
       builder: (_) => _SignConfirmSheet(
         sourceName: sourceName,
+        claimNote: l.t('peer.tx.claimed').replaceAll('{app}', sourceName),
         message: jsonEncode(typedData),
         preview: lines.join('\n'),
         isThai: isThai,
@@ -1220,6 +1223,7 @@ class PeerSignService {
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => _SignConfirmSheet(
         sourceName: sourceName,
+        claimNote: tx?.claimNote ?? l.t('peer.tx.claimed').replaceAll('{app}', sourceName),
         message: message,
         preview: preview,
         isThai: isThai,
@@ -1289,6 +1293,9 @@ class _TxSheetInfo {
 
 class _SignConfirmSheet extends StatefulWidget {
   final String sourceName;
+
+  /// "อ้างว่ามาจาก {app}" — ชื่อแอปมาจาก scheme ของ callback ในลิงก์ แอปไหนในเครื่องก็ใส่ได้
+  final String claimNote;
   final String message;
   final String preview;
   final bool isThai;
@@ -1308,6 +1315,7 @@ class _SignConfirmSheet extends StatefulWidget {
 
   const _SignConfirmSheet({
     required this.sourceName,
+    required this.claimNote,
     required this.message,
     required this.preview,
     required this.isThai,
@@ -1415,6 +1423,21 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
       ),
     );
 
+    // แอปที่ "อ้างว่า" ขอ — กระเป๋าตรวจไม่ได้ (ทุกชนิดคำขอ ไม่ใช่แค่ sign-tx)
+    final claimRow = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.warm),
+        const SizedBox(width: TpixGap.xs),
+        Expanded(
+          child: Text(
+            widget.claimNote,
+            style: TextStyle(fontSize: 12, height: 1.45, color: textColor),
+          ),
+        ),
+      ],
+    );
+
     final previewText = SelectableText(
       widget.preview,
       style: TextStyle(
@@ -1479,11 +1502,8 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
               const SizedBox(width: TpixGap.md),
               Expanded(
                 child: Text(
-                  // sign-tx ไม่ขึ้น "TPIX Trade ขอ…" เป็นหัวข้อ — ชื่อนั้นมาจากลิงก์ ปลอมได้
-                  tx?.title ??
-                      (isThai
-                          ? '$sourceName ขอลายเซ็น'
-                          : '$sourceName requests signature'),
+                  // ไม่ขึ้น "TPIX Trade ขอ…" เป็นหัวข้อ — ชื่อนั้นมาจากลิงก์ ปลอมได้ (บอกใต้หัวข้อว่า "อ้างว่ามาจาก")
+                  tx?.title ?? (isThai ? 'คำขอเซ็นข้อความ' : 'Signature request'),
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -1495,6 +1515,8 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
           ),
           const SizedBox(height: TpixGap.md),
           if (tx == null) ...[
+            claimRow,
+            const SizedBox(height: TpixGap.sm),
             Text(
               isThai
                   ? 'ตรวจข้อความก่อนเซ็น — อย่าเซ็นถ้าไม่แน่ใจ'
@@ -1512,19 +1534,7 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.warm),
-                        const SizedBox(width: TpixGap.xs),
-                        Expanded(
-                          child: Text(
-                            tx.claimNote,
-                            style: TextStyle(fontSize: 12, height: 1.45, color: textColor),
-                          ),
-                        ),
-                      ],
-                    ),
+                    claimRow,
                     const SizedBox(height: TpixGap.md),
                     signerBox,
                     if (tx.warnings.isNotEmpty) ...[
