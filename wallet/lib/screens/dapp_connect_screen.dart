@@ -168,12 +168,16 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   /// ยืนยันคำขอที่การ์ดโชว์อยู่ (ใช้ร่วมสองธีม)
   /// ส่งธุรกรรม = เงินออกจริง → ยืนยันตัวตน (PIN/สแกนนิ้ว) ก่อนเหมือนหน้าโอน · เซ็นข้อความไม่ต้อง
   /// ไม่ผ่าน/ยกเลิก = ไม่ทำอะไร: การ์ดยังอยู่ ไม่ตอบเว็บ (ผู้ใช้กดปฏิเสธเองได้)
-  void _approveRequest(WalletConnectService wc, int requestId, String method) => _run('approveRequest', () async {
+  /// ★ ผูกกับ "ตัววัตถุ" คำขอที่การ์ดโชว์ตอนกด ([shown]) ไม่ใช่แค่ id: ระหว่างใส่ PIN หัวคิวเปลี่ยนได้
+  ///   (เว็บตัด session → คำขอนั้นถูกลบ) และ id ส่งซ้ำได้ → ห้ามไปยืนยันคำขออื่นที่ id ตรงกัน
+  void _approveRequest(WalletConnectService wc, Object shown, int requestId, String method) =>
+      _run('approveRequest', () async {
         if (method == 'eth_sendTransaction') {
           final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('wc.authReason'));
           if (!authed || !mounted) return;
         }
-        await wc.approveRequest(requestId);
+        if (!identical(wc.pendingRequest, shown)) return;
+        await wc.approveRequest(requestId, shown: shown);
       });
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
@@ -829,7 +833,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
                   onTap: locked || (needsAck && !acked) || unread || !armed
                       ? null
-                      : () => _approveRequest(wc, request.id, request.method),
+                      : () => _approveRequest(wc, request, request.id, request.method),
                 ),
               ),
             ],

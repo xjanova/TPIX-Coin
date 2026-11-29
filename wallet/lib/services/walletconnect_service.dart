@@ -668,11 +668,16 @@ class WalletConnectService extends ChangeNotifier {
   }
 
   /// Approve and execute the request the user is looking at ([requestId] = ตัวที่โชว์บนการ์ด).
-  Future<void> approveRequest(int requestId) async {
+  ///
+  /// [shown] = ตัววัตถุคำขอที่การ์ดโชว์ตอนผู้ใช้กดยืนยัน — ไม่ใช่ตัวเดียวกับหัวคิวตอนนี้ = ไม่ทำอะไร
+  /// ★ id เป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ และระหว่างรอ PIN หัวคิวเปลี่ยนได้ (session ถูกตัด → คำขอถูกลบ)
+  ///   เทียบแค่ id = เซ็นคำขอ "คนละตัว" ที่ id ตรงกันและผู้ใช้ไม่เคยเห็น
+  Future<void> approveRequest(int requestId, {Object? shown}) async {
     final request = pendingRequest;
     final kit = _walletKit;
     final wallet = _walletProvider;
     if (request == null || request.id != requestId || kit == null || wallet == null || _busy) return;
+    if (shown != null && !identical(request, shown)) return;
 
     _busy = true;
     _notice = null;
