@@ -858,9 +858,11 @@ class WalletConnectService extends ChangeNotifier {
   /// typed data ผิดรูป / chainId ใน domain ไม่ตรงกับเชนของคำขอ = -32602 ไม่เซ็น
   Future<String> _handleSignTypedData(dynamic params, String chainId, WalletProvider wallet) async {
     final parsed = WcTypedDataParams.parse(params);
+    // ต้องระบุกระเป๋าผู้เซ็น (มาตรฐาน [address, typedData]) — ไม่ระบุ = ไม่รู้ว่าเว็บตั้งใจให้ใบไหนเซ็น
+    if (parsed.address == null) throw const _WcRequestError(-32602, 'Invalid params: signer address required');
     final digest = typedDataDigestFor(parsed.json, chainId);
     // ผูกกับกระเป๋าที่เว็บขอ เหมือน personal_sign — สลับกระเป๋าระหว่างนั้น = ไม่เซ็น
-    return wallet.signTypedDataDigest(digest, expectedAddress: parsed.address);
+    return wallet.signTypedDataDigest(digest, expectedAddress: parsed.address!);
   }
 
   /// digest ของ EIP-712 สำหรับคำขอบนเชน [chainId] ("eip155:56")

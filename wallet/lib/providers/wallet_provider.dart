@@ -693,7 +693,7 @@ class WalletProvider extends ChangeNotifier {
 
   /// เซ็น digest ของ EIP-712 (ไม่มี prefix) — digest ต้องมาจาก [Eip712TypedData.digest] ที่แอปคำนวณเอง
   /// [expectedAddress] ไม่ตรงกับกระเป๋าที่เปิดอยู่ → WalletChangedException ไม่เซ็น
-  Future<String> signTypedDataDigest(Uint8List digest, {String? expectedAddress}) async =>
+  Future<String> signTypedDataDigest(Uint8List digest, {required String expectedAddress}) async =>
       _walletService.signTypedDataDigest(digest, expectedAddress: expectedAddress);
 
   // ═══════════════════════════════════════════════════════════

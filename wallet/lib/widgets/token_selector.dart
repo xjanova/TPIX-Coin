@@ -158,7 +158,7 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
     final held = _loadingBalances
         ? null
         : {for (final e in _balances.entries) if (e.value > BigInt.zero) e.key};
-    final ranked = TokenSearch.rank(_allTokens, _query, held: held);
+    final ranked = TokenSearch.rank(_allTokens, _query, held: held, isUnverified: _isUnverified);
     final found = _lookedUp;
     if (found != null && TokenSearch.isAddress(_query) &&
         found.address.toLowerCase() == _query.trim().toLowerCase() && !_isListed(found.address)) {
@@ -215,9 +215,10 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
   }
 
   /// ปุ่มลัด: เหรียญหลัก + เหรียญแรกๆ ในรายการ (ไม่รวมตัวที่เลือกไว้อีกฝั่ง)
+  /// ★ เฉพาะตัวที่ยืนยันแล้ว — ปุ่มลัดโชว์แค่สัญลักษณ์ ไม่มีที่ให้ป้ายเตือน (USDT ปลอมห้ามมาอยู่ตรงนี้)
   List<TokenDef> get _quickPicks {
     final ex = widget.excludeAddress?.toLowerCase();
-    return _allTokens.where((t) => t.address.toLowerCase() != ex).take(6).toList();
+    return _allTokens.where((t) => t.address.toLowerCase() != ex && !_isUnverified(t)).take(6).toList();
   }
 
   /// แถบใต้ช่องค้นหา: ปุ่มลัด (ตอนยังไม่พิมพ์) หรือสถานะการค้นจากที่อยู่
@@ -289,7 +290,8 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
     if (!_isUnverified(token)) {
       return Text(token.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
     }
-    final l = context.watch<LocaleProvider>();
+    // read (ไม่ใช่ watch) — เรียกจาก itemBuilder · build ของหน้านี้ watch ภาษาไว้แล้ว
+    final l = context.read<LocaleProvider>();
     final a = token.address;
     final short = a.length > 12 ? '${a.substring(0, 6)}…${a.substring(a.length - 4)}' : a;
     return Text.rich(

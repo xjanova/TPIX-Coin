@@ -211,6 +211,26 @@ void main() {
       expect(() => Eip712TypedData.parse(_mail()..['primaryType'] = 'Nope'), _rejects('primaryType'));
     });
 
+    test('primaryType EIP712Domain with a message is refused (the card would show text that is not signed)', () {
+      expect(
+        () => Eip712TypedData.parse({
+          'types': <String, dynamic>{},
+          'primaryType': 'EIP712Domain',
+          'domain': {'name': 'X', 'chainId': 4289},
+          'message': {'action': 'Transfer 1000 TPIX'},
+        }),
+        _rejects('message must be empty'),
+      );
+    });
+
+    test('absurdly long bit sizes are an Eip712Exception, not a FormatException', () {
+      for (final t in ['uint99999999999999999999', 'bytes99999999999999999999']) {
+        final m = _mail();
+        ((m['types'] as Map)['Person'] as List).add({'name': 'x', 'type': t});
+        expect(() => Eip712TypedData.parse(m), throwsA(isA<Eip712Exception>()));
+      }
+    });
+
     test('legacy eth_signTypedData v1 array format is refused', () {
       expect(
         () => Eip712TypedData.parse(jsonEncode([

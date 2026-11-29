@@ -1237,11 +1237,12 @@ class WalletService {
   /// ★ ห้ามเปิดให้เว็บส่ง digest มาเอง: digest ต้องคำนวณในแอปจาก typed data ที่ผู้ใช้เห็นเท่านั้น
   ///
   /// [expectedAddress] = กระเป๋าที่เว็บขอให้เซ็น — ไม่ตรงกับใบที่เปิดอยู่ → [WalletChangedException] ไม่เซ็น
-  String signTypedDataDigest(Uint8List digest, {String? expectedAddress}) {
+  /// ★ บังคับระบุเสมอ — ผู้เรียกใหม่ข้ามการตรวจกระเป๋าไม่ได้
+  String signTypedDataDigest(Uint8List digest, {required String expectedAddress}) {
     final credentials = _credentials;
     final from = _address;
     if (credentials == null) throw Exception('Wallet not unlocked');
-    if (expectedAddress != null && (from == null || expectedAddress.toLowerCase() != from.toLowerCase())) {
+    if (from == null || expectedAddress.toLowerCase() != from.toLowerCase()) {
       throw const WalletChangedException();
     }
     return signDigestWith(credentials, digest);

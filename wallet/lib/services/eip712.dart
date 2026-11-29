@@ -123,10 +123,13 @@ class Eip712TypedData {
     }
 
     Map<String, dynamic>? message;
+    final rawMessage = root['message'];
     if (primaryType != domainType) {
-      final rawMessage = root['message'];
       if (rawMessage is! Map) throw const Eip712Exception('message must be an object');
       message = Map<String, dynamic>.from(rawMessage);
+    } else if (rawMessage != null && !(rawMessage is Map && rawMessage.isEmpty)) {
+      // primaryType = EIP712Domain เซ็นแค่ domain — message ที่แนบมาจะโชว์บนการ์ดแต่ไม่ถูกเซ็น = หลอกผู้ใช้ได้
+      throw const Eip712Exception('message must be empty when primaryType is EIP712Domain');
     }
     return Eip712TypedData._(types, primaryType, domain, message);
   }
@@ -149,12 +152,13 @@ class Eip712TypedData {
     if (type == 'address' || type == 'bool' || type == 'string' || type == 'bytes') return true;
     final i = _intType.firstMatch(type);
     if (i != null) {
-      final bits = i.group(2)!.isEmpty ? 256 : int.parse(i.group(2)!);
+      // tryParse: เลขยาวผิดปกติ (uint99999999999999999999) = ไม่ใช่ชนิดที่รู้จัก ไม่ใช่ FormatException
+      final bits = i.group(2)!.isEmpty ? 256 : (int.tryParse(i.group(2)!) ?? -1);
       return bits >= 8 && bits <= 256 && bits % 8 == 0;
     }
     final b = _bytesNType.firstMatch(type);
     if (b != null) {
-      final n = int.parse(b.group(1)!);
+      final n = int.tryParse(b.group(1)!) ?? -1;
       return n >= 1 && n <= 32;
     }
     return false;

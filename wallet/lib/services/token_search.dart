@@ -41,9 +41,11 @@ class TokenSearch {
     return null;
   }
 
-  /// กรอง + เรียง: ใกล้ที่สุดก่อน → ตัวที่มียอดก่อน → ลำดับเดิม
+  /// กรอง + เรียง: ใกล้ที่สุดก่อน → ตัวที่ยืนยันแล้วก่อน → ตัวที่มียอดก่อน → ลำดับเดิม
   /// [held] = ที่อยู่ (ตัวเล็ก) ของเหรียญที่มียอดมากกว่า 0 · null = ยังไม่รู้ยอด (ไม่เรียงตามยอด)
-  static List<TokenDef> rank(List<TokenDef> tokens, String query, {Set<String>? held}) {
+  /// [isUnverified] = เหรียญที่ยังไม่ยืนยัน — ชื่อซ้ำกับตัวจริง (USDT ปลอมที่มียอด) ต้องไม่ขึ้นเหนือตัวจริง
+  static List<TokenDef> rank(List<TokenDef> tokens, String query,
+      {Set<String>? held, bool Function(TokenDef)? isUnverified}) {
     final scored = <({TokenDef t, int s, int i})>[];
     for (var i = 0; i < tokens.length; i++) {
       final s = score(tokens[i], query);
@@ -53,6 +55,10 @@ class TokenSearch {
     scored.sort((a, b) {
       final bySc = a.s.compareTo(b.s);
       if (bySc != 0) return bySc;
+      if (isUnverified != null) {
+        final byVerified = (isUnverified(a.t) ? 1 : 0).compareTo(isUnverified(b.t) ? 1 : 0);
+        if (byVerified != 0) return byVerified;
+      }
       final byHeld = heldRank(a.t).compareTo(heldRank(b.t));
       if (byHeld != 0) return byHeld;
       return a.i.compareTo(b.i);
