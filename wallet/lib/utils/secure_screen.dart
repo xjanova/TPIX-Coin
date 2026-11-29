@@ -3,7 +3,7 @@
 /// Android: FLAG_SECURE — ระบบไม่ยอมให้แคปจอ/อัดจอ (ได้ภาพดำ) และภาพย่อใน recents เป็นจอว่าง
 /// iOS: ระบบไม่มีทางกันแคปจอ ทำได้ 3 อย่าง
 ///   - แอปไม่ active (ตัวสลับแอป / ศูนย์ควบคุม) → ฉากทึบบังทั้งจอ ภาพใน app switcher ไม่มีคำ
-///   - จอถูกอัด/มิเรอร์ (UIScreen.isCaptured) → ฉากทึบบังจนกว่าจะเลิกอัด
+///   - จอถูกอัด/มิเรอร์ (UIScreen.isCaptured) → ฉากทึบบังจนกว่าจะเลิกอัด พร้อมข้อความบอกเหตุผล
 ///   - แคปจอไปแล้ว → native เรียก `screenshotTaken` → หน้าลับที่อยู่บนสุดขึ้นคำเตือน
 ///
 /// นับจำนวนหน้า: หน้าลับซ้อนกันสองหน้า → ยังกันอยู่จนหน้าสุดท้ายปิด
@@ -39,8 +39,13 @@ class SecureScreen {
 
   static bool get isEnabled => _holders > 0;
 
-  static void enable() {
+  /// ข้อความบนฉากบังของ iOS ตอนจอถูกอัด/มิเรอร์ (ภาษาที่ผู้ใช้เลือกในแอป) — null = มีแค่รูปกุญแจ
+  /// ไม่มีข้อความ ผู้ใช้ที่มิเรอร์จอขึ้นทีวีอยู่จะเห็นแค่จอดำ แล้วนึกว่าแอปค้าง
+  static String? _captureMessage;
+
+  static void enable({String? captureMessage}) {
     _listen();
+    if (captureMessage != null && captureMessage.isNotEmpty) _captureMessage = captureMessage;
     _holders++;
     if (_holders == 1) unawaited(_setSecure(true));
   }
@@ -52,8 +57,13 @@ class SecureScreen {
   }
 
   static Future<void> _setSecure(bool enabled) async {
+    final message = _captureMessage;
     try {
-      await _channel.invokeMethod<void>('setSecure', <String, Object>{'enabled': enabled});
+      // Android อ่านแค่ enabled (FLAG_SECURE ทำให้ภาพที่อัดเป็นจอดำอยู่แล้ว) · iOS ใช้ captureMessage บนฉากบัง
+      await _channel.invokeMethod<void>('setSecure', <String, Object>{
+        'enabled': enabled,
+        if (enabled && message != null) 'captureMessage': message,
+      });
     } catch (_) {
       // MissingPluginException (เทสต์ / แพลตฟอร์มที่ไม่มีฝั่ง native) หรือ PlatformException
       // — ห้ามโยนต่อ หน้าลับต้องเปิด/ปิดได้ตามปกติ
@@ -83,8 +93,17 @@ mixin SecureScreenMixin<T extends StatefulWidget> on State<T> {
   @override
   void initState() {
     super.initState();
-    SecureScreen.enable();
+    SecureScreen.enable(captureMessage: _captureCoverText());
     SecureScreen._screenshotWarnings.add(_warnScreenshot);
+  }
+
+  /// ข้อความบนฉากบัง iOS ตามภาษาในแอป · ไม่มี LocaleProvider (เทสต์บางตัว) = null → ฉากบังมีแค่รูปกุญแจ
+  String? _captureCoverText() {
+    try {
+      return context.read<LocaleProvider>().t('backup.captureCover');
+    } catch (_) {
+      return null;
+    }
   }
 
   @override

@@ -267,6 +267,8 @@ class LocaleProvider extends ChangeNotifier {
       'backup.copiedAutoClear': 'คัดลอกแล้ว — แอปจะล้างคลิปบอร์ดให้ใน 60 วินาที วางเก็บให้เสร็จก่อนนะ',
       // หน้าสำรอง/หน้านำเข้า: iOS แจ้งว่าผู้ใช้แคปจอ (Android กันแคปจอไว้แล้ว ไม่ขึ้นข้อความนี้)
       'backup.screenshotWarning': 'ตรวจพบการแคปหน้าจอ — อย่าเก็บภาพ 12 คำหรือกุญแจไว้ ใครเห็นภาพนี้ก็เอาเงินในกระเป๋าไปได้ ลบภาพทิ้ง แล้วจดลงกระดาษเก็บไว้ในที่ปลอดภัยแทน',
+      // ฉากบังของ iOS ระหว่างที่จออัด/มิเรอร์อยู่ (ข้อความใต้รูปกุญแจ)
+      'backup.captureCover': 'ซ่อนหน้านี้ไว้ระหว่างที่หน้าจอถูกอัดหรือแชร์อยู่ หยุดอัดหรือหยุดแชร์หน้าจอก่อน แล้วหน้านี้จะกลับมา',
       'backup.copy': 'คัดลอก',
       'backup.continue': 'สำรองแล้ว ดำเนินการต่อ',
       'backup.done': 'เสร็จสิ้น',
@@ -1361,6 +1363,8 @@ class LocaleProvider extends ChangeNotifier {
       'backup.copiedAutoClear': 'Copied — the app clears the clipboard in 60 seconds, so paste it somewhere safe now',
       // Backup / import screens: iOS reports a screenshot (Android blocks screenshots, never shows this)
       'backup.screenshotWarning': "Screenshot detected — don't keep pictures of your 12 words or private key. Anyone who sees one can take the money in this wallet. Delete it and keep the words on paper somewhere safe instead.",
+      // iOS cover while the screen is recorded or mirrored (text under the lock)
+      'backup.captureCover': 'This page is hidden while your screen is being recorded or shared. Stop recording or sharing your screen to see it again.',
       'backup.copy': 'Copy',
       'backup.continue': 'I\'ve backed up, continue',
       'backup.done': 'Done',

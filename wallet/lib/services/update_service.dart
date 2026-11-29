@@ -78,6 +78,16 @@ class UpdateService {
     }
   }
 
+  /// ชื่อไฟล์ APK ในโฟลเดอร์ cache — เลขเวอร์ชันมาจากเซิร์ฟเวอร์ จึงรับแค่ตัวอักษร ตัวเลข และ . _ + -
+  /// ห้ามมี / \ หรือ .. ไม่งั้นค่าอย่าง "1/../../files/x" พาไฟล์ออกนอก cache
+  /// (ทั้งตอนลบไฟล์เก่าและตอนเขียนไฟล์ใหม่) · รูปแปลก = ใช้ชื่อ "latest" แทน
+  static String apkFileName(String version) {
+    final safe = _safeVersion.hasMatch(version) && !version.contains('..');
+    return 'TPIX-Wallet-v${safe ? version : 'latest'}.apk';
+  }
+
+  static final RegExp _safeVersion = RegExp(r'^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$');
+
   /// Download APK from GitHub and install it
   /// Returns true if download+install was initiated, false if fallback needed
   /// [expectedSize] from GitHub API asset metadata for integrity verification
@@ -90,7 +100,7 @@ class UpdateService {
   }) async {
     try {
       final dir = await getTemporaryDirectory();
-      final filePath = '${dir.path}/TPIX-Wallet-v$version.apk';
+      final filePath = '${dir.path}/${apkFileName(version)}';
 
       // Clean up old APKs
       final oldFile = File(filePath);
