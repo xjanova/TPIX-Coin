@@ -37,6 +37,18 @@
 				<string>ethereum</string>
 			</array>
 		</dict>
+		<!-- tpixwallet://sign|connect|open|wc?uri= จาก TPIX Trade / tpix.online และ wc: ของ WalletConnect — ตรงกับ intent-filter ฝั่ง Android -->
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>tpixwallet-links</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tpixwallet</string>
+				<string>wc</string>
+			</array>
+		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
