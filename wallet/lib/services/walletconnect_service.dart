@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
+import 'package:tpix_wallet/services/eip712.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
 import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
 import 'package:tpix_wallet/services/tx_decoder.dart' show TxDecoder, TxFeeQuote, TxFeeState;
@@ -768,7 +768,7 @@ class WalletConnectService extends ChangeNotifier {
         return _handleSendTransaction(request.params, request.chainId, wallet);
       case 'eth_signTypedData':
       case 'eth_signTypedData_v4':
-        return _handleSignTypedData(request.params, wallet);
+        return _handleSignTypedData(request.params, request.chainId, wallet);
       default:
         throw const _WcRequestError(4200, 'Unsupported method');
     }
@@ -777,6 +777,8 @@ class WalletConnectService extends ChangeNotifier {
   /// error ที่ส่งกลับให้เว็บ — ไม่ส่ง toString() ดิบ (อาจมี URL ของ RPC / path ภายใน)
   static JsonRpcError _errorFor(Object e) {
     if (e is _WcRequestError) return JsonRpcError(code: e.code, message: e.message);
+    // ข้อความของเราเอง (ไม่มีข้อมูลลับ) — บอกเว็บว่า typed data ผิดตรงไหน
+    if (e is Eip712Exception) return JsonRpcError(code: -32602, message: 'Invalid typed data: ${e.message}');
     if (e is WalletChangedException) {
       return const JsonRpcError(code: WcRequestRules.walletChangedCode, message: WcRequestRules.walletChangedMessage);
     }
@@ -851,24 +853,29 @@ class WalletConnectService extends ChangeNotifier {
     );
   }
 
-  /// eth_signTypedData: params = [address, typed_data_json]
-  Future<String> _handleSignTypedData(dynamic params, WalletProvider wallet) async {
-    // For typed data, we sign the raw JSON as personal message (simplified)
-    // Full EIP-712 implementation would require encoding the struct
-    final List<dynamic> paramList = params is List ? params : [params];
-    if (paramList.length < 2) throw const _WcRequestError(-32602, 'Invalid params');
-
-    // เซ็น "ข้อความเดียวกับที่โชว์บนการ์ด" (WcRequestView ใช้ jsonEncode) —
-    // เดิมใช้ toString() กับ Map ได้ {a: b} คนละไบต์กับที่ผู้ใช้กดยืนยัน
-    final data = paramList[1];
-    final typedDataStr = data is String ? data : jsonEncode(data);
+  /// eth_signTypedData(_v4): params = [address, typedData] (บางเว็บสลับ) → ลายเซ็น EIP-712 จริง
+  /// ★ คำนวณ digest จาก JSON ตัวเดียวกับที่การ์ดโชว์ ([WcTypedDataParams.json])
+  /// typed data ผิดรูป / chainId ใน domain ไม่ตรงกับเชนของคำขอ = -32602 ไม่เซ็น
+  Future<String> _handleSignTypedData(dynamic params, String chainId, WalletProvider wallet) async {
+    final parsed = WcTypedDataParams.parse(params);
+    final digest = typedDataDigestFor(parsed.json, chainId);
     // ผูกกับกระเป๋าที่เว็บขอ เหมือน personal_sign — สลับกระเป๋าระหว่างนั้น = ไม่เซ็น
-    final addr = paramList[0];
-    final expected = addr is String && RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(addr) ? addr : null;
-    return wallet.signPersonalMessageBytes(
-      Uint8List.fromList(utf8.encode(typedDataStr)),
-      expectedAddress: expected,
-    );
+    return wallet.signTypedDataDigest(digest, expectedAddress: parsed.address);
+  }
+
+  /// digest ของ EIP-712 สำหรับคำขอบนเชน [chainId] ("eip155:56")
+  /// ใช้ไม่ได้ = [Eip712Exception] (ตอบเว็บเป็น -32602 ใน [_errorFor])
+  @visibleForTesting
+  static Uint8List typedDataDigestFor(String json, String chainId) {
+    final typed = Eip712TypedData.parse(json);
+    final domainChain = typed.domainChainId;
+    if (domainChain != null) {
+      final requestChain = int.tryParse(chainId.split(':').last);
+      if (requestChain == null || domainChain != BigInt.from(requestChain)) {
+        throw const Eip712Exception('domain.chainId does not match the chain of this request');
+      }
+    }
+    return typed.digest;
   }
 
   // ================================================================

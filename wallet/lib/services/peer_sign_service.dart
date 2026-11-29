@@ -61,6 +61,7 @@ import 'db_service.dart';
 import 'tpix_dex_service.dart' show TpixDexService;
 import 'tx_decoder.dart';
 import 'wallet_service.dart';
+import 'eip712.dart';
 
 /// ผลการจับคู่ "ที่อยู่ที่แอปต้นทางขอให้เซ็น" กับกระเป๋าในแอป
 enum SignerMatchKind {
@@ -336,8 +337,9 @@ class PeerSignService {
   /// Handle tpixwallet://sign-typed — EIP-712 typed-data sign request
   ///
   /// Decodes the `typed` param as JSON, shows a structured preview,
-  /// signs the JSON string as personal_sign (simplified — matches the
-  /// approach in WalletConnectService._handleSignTypedData).
+  /// signs the real EIP-712 digest (same as eth_signTypedData_v4 in
+  /// WalletConnectService._handleSignTypedData). The callback signature
+  /// recovers with ecrecover(digest) — not with personal_sign of the JSON.
   Future<bool> _tryHandleTyped(BuildContext context, Uri uri) async {
     final typedJson = uri.queryParameters['typed'];
     final nonce = uri.queryParameters['nonce'];
@@ -368,7 +370,16 @@ class PeerSignService {
       final decoded = jsonDecode(typedJson);
       if (decoded is Map<String, dynamic>) typedData = decoded;
     } catch (_) {}
-    if (typedData == null || typedData['primaryType'] == null) {
+    // คำนวณ digest ของ EIP-712 ก่อนโชว์ — อ่านไม่ได้ = ไม่ถามผู้ใช้ ไม่เซ็น
+    Uint8List? digest;
+    if (typedData != null) {
+      try {
+        digest = Eip712TypedData.parse(typedData).digest;
+      } on Eip712Exception catch (e) {
+        debugPrint('PeerSignService.typed: ${e.message}');
+      }
+    }
+    if (typedData == null || digest == null) {
       await _sendCallback(cbUri, nonce: nonce, error: 'invalid_typed_data');
       return true;
     }
@@ -440,9 +451,9 @@ class PeerSignService {
     }
 
     try {
-      // Simplified EIP-712: sign JSON as personal_sign
-      // (matches WalletConnectService approach — full struct hashing TBD)
-      final signature = await wallet.signPersonalMessage(typedJson);
+      // EIP-712 จริง: เซ็น digest ที่คำนวณจาก typed data ตัวที่โชว์ (ไม่มี prefix ของ personal_sign)
+      // ผูกกับใบที่ผู้ใช้เห็นบนแผ่นยืนยัน — สลับกระเป๋าระหว่างนั้น = WalletChangedException ไม่เซ็น
+      final signature = await wallet.signTypedDataDigest(digest, expectedAddress: signer.address);
       await _sendCallback(cbUri, nonce: nonce, signature: signature, address: signer.address);
       await _logSign(
         wallet: wallet,
@@ -454,13 +465,14 @@ class PeerSignService {
       );
     } catch (e) {
       debugPrint('PeerSignService.typed sign: ${e.runtimeType}');
-      await _sendCallback(cbUri, nonce: nonce, error: 'sign_failed');
+      final code = e is WalletChangedException ? 'wallet_changed' : 'sign_failed';
+      await _sendCallback(cbUri, nonce: nonce, error: code);
       await _logSign(
         wallet: wallet,
         sourceApp: sourceName,
         sourceScheme: cbUri.scheme,
         message: typedJson,
-        status: 'sign_failed',
+        status: code,
         nonce: nonce,
       );
     }
