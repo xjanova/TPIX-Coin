@@ -84,6 +84,9 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   int? _armedRequestId;
   Timer? _armTimer;
 
+  /// คำขอ (ตัววัตถุ) ที่การ์ดโชว์อยู่ — ดู [_syncCard]
+  Object? _cardRequest;
+
   @override
   void initState() {
     super.initState();
@@ -175,6 +178,24 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
 
+  /// เรียกตอนเริ่มวาดการ์ดคำขอ (สองธีม): คำขอ "คนละตัว" กับที่โชว์ล่าสุด = ล้างสถานะของการ์ดทั้งหมด
+  /// ★ id ของคำขอเป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ — สถานะด้านล่างจำตาม id จึงติดไปถึงคำขอใหม่ที่ใช้ id เดิม:
+  ///   ข้อความยาวขึ้นมาเป็น "อ่านจบแล้ว" ปุ่มยืนยันพร้อมกดทันที ช่อง "ตรวจแล้ว" ติ๊กค้าง
+  ///   (เซ็นคำขอแรกแล้วแอปถูกพับลงเบื้องหลัง การ์ดเดิมยังอยู่ในหน้าจอ เว็บส่งคำขอใหม่ id เดิมตามมาได้)
+  ///   เทียบที่ตัววัตถุแทน — คำขอที่ค้างในคิวเป็นวัตถุเดิมตลอด คำขอที่ส่งมาใหม่เป็นวัตถุใหม่เสมอ
+  /// (เรียกระหว่าง build ได้: แค่ตั้งค่าตัวแปรก่อนการ์ดอ่าน ไม่ setState)
+  void _syncCard(Object request) {
+    if (identical(request, _cardRequest)) return;
+    _cardRequest = request;
+    _ackedTx = null;
+    _msgReadId = null;
+    _msgOverflowId = null;
+    _shownRequestId = null;
+    _armedRequestId = null;
+    _armTimer?.cancel();
+    _armTimer = null;
+  }
+
   /// ปุ่มยืนยันของคำขอ [requestId] พร้อมกดหรือยัง — เห็นคำขอนี้ครั้งแรก = เริ่มนับ [armDelay]
   /// (เรียกระหว่าง build ได้: ไม่ setState ตรงนี้ ตัวจับเวลาค่อย setState ทีหลัง)
   bool _armed(int requestId) {
@@ -210,22 +231,27 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   /// ข้อความเต็มในกล่องสูงจำกัด + แถบเลื่อนที่เห็นตลอด · key ตาม id = คำขอใหม่เริ่มที่บนสุดเสมอ
   Widget _messageBox(int requestId, String text, TextStyle style) {
     WidgetsBinding.instance.addPostFrameCallback((_) => _measureMessage(requestId));
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 220),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (_) {
-          _measureMessage(requestId);
-          return false;
-        },
-        child: Scrollbar(
-          controller: _msgScroll,
-          thumbVisibility: true,
-          child: SingleChildScrollView(
-            key: ValueKey('wc-msg-$requestId'),
+    // key ตามตัวคำขอ (ไม่ใช่ id): คำขอใหม่ที่ id ซ้ำต้องได้กล่องใหม่ เริ่มที่บนสุด —
+    // ไม่งั้นตำแหน่งเลื่อนของข้อความก่อนหน้า (เลื่อนถึงท้ายแล้ว) ติดมา ข้อความใหม่จะนับว่า "อ่านจบ" ทันที
+    return KeyedSubtree(
+      key: ObjectKey(_cardRequest),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (_) {
+            _measureMessage(requestId);
+            return false;
+          },
+          child: Scrollbar(
             controller: _msgScroll,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 10), // ไม่ให้ตัวอักษรอยู่ใต้แถบเลื่อน
-              child: Text(text, key: const ValueKey('wc-msg-text'), style: style),
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              key: ValueKey('wc-msg-$requestId'),
+              controller: _msgScroll,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 10), // ไม่ให้ตัวอักษรอยู่ใต้แถบเลื่อน
+                child: Text(text, key: const ValueKey('wc-msg-text'), style: style),
+              ),
             ),
           ),
         ),
@@ -657,6 +683,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
 
   Widget _buildRequestCard(LocaleProvider l, WalletConnectService wc, AppColors c) {
     final request = wc.pendingRequest!;
+    _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
     final from = _requestFrom(l, wc);
     final more = wc.pendingRequestCount - 1;

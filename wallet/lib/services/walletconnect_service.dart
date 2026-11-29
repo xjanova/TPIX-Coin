@@ -574,6 +574,8 @@ class WalletConnectService extends ChangeNotifier {
           ));
           return;
         }
+        // id เป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ — คำขอใหม่ห้ามได้ค่าธรรมเนียมที่ประเมินไว้ของคำขอเก่า id เดียวกัน
+        _feeQuotes.remove(event.id);
         _requests.add(event);
         _ensureTpixDexConfig(event.chainId);
         _notify();

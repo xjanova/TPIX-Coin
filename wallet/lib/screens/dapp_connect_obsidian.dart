@@ -270,6 +270,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
   Widget _obsRequest(LocaleProvider l, WalletConnectService wc) {
     final st = ObsidianStyle.of(context);
     final request = wc.pendingRequest!;
+    _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
     final from = _requestFrom(l, wc);
     final more = wc.pendingRequestCount - 1;
