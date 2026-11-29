@@ -61,6 +61,9 @@ class WalletService {
   String? _address;
   String? _mnemonic;
 
+  /// seed ใน [_mnemonic] แอปสุ่มขึ้นเองในรอบนี้ (ไม่ใช่ที่ผู้ใช้นำเข้า) — ใช้ตอน [discardUnsavedWallets]
+  bool _seedGeneratedHere = false;
+
   /// nonce ที่เพิ่งใช้ไปต่อ (เชน:ที่อยู่) — กันส่งรัวๆ แล้ว nonce ชนกัน
   /// โดยเฉพาะเมื่อสลับ RPC: โหนดสำรองอาจยังไม่เห็นธุรกรรมที่เพิ่งส่งเข้าโหนดหลัก
   /// มีอายุสั้น — ถ้าธุรกรรมหลุดจาก mempool จะได้กลับไปเชื่อ nonce บนเชน ไม่ค้างช่องว่าง
@@ -125,6 +128,7 @@ class WalletService {
       } else {
         mnemonic = bip39.generateMnemonic(strength: 128); // 12 words
         _mnemonic = mnemonic;
+        _seedGeneratedHere = true;
         freshSeed = true;
       }
     }
@@ -201,6 +205,7 @@ class WalletService {
       throw Exception('Wallet already exists');
     }
     _mnemonic = phrase;
+    _seedGeneratedHere = false;
 
     final walletInfo = WalletInfo(
       slot: slot,
@@ -248,6 +253,43 @@ class WalletService {
     return address;
   }
 
+  /// ย้อนออกจากขั้นตอนสร้าง/นำเข้ากระเป๋าครั้งแรก (ยังไม่ตั้ง PIN = ยังไม่มีรายการกระเป๋าในเครื่อง)
+  /// → ทิ้งกระเป๋าที่ยังไม่บันทึก ไม่งั้นสร้าง → ย้อนกลับ → นำเข้า 12 คำชุดอื่น
+  ///   กระเป๋าจากชุดแรก (ที่ผู้ใช้ไม่ได้สำรองคำไว้) ถูกบันทึกติดไปด้วย
+  /// [keepGeneratedSeed] (กดสร้างอีกครั้ง) = seed ที่แอปสุ่มให้ยังเก็บไว้ในหน่วยความจำ
+  /// → ได้ 12 คำชุดเดิมที่ผู้ใช้อาจจดไปแล้ว · ไปทางนำเข้า = ทิ้ง seed ด้วย (ไม่งั้น PIN แรกบันทึก
+  /// seed ที่ไม่มีใครสำรองไว้เป็น seed หลักของเครื่อง)
+  /// คืน true เมื่อมีกระเป๋าถูกทิ้ง · มีกระเป๋าบันทึกในเครื่องแล้ว = ไม่แตะอะไรเลย
+  Future<bool> discardUnsavedWallets({bool keepGeneratedSeed = false}) async {
+    if (await hasWallet()) return false;
+    final slots = _wallets.map((w) => w.slot).toList();
+    // ล้างในหน่วยความจำก่อน — ลบ key ช่องไหนล้ม กระเป๋านั้นต้องไม่ค้างในรายการ
+    // (ไม่งั้นตั้ง PIN แล้วรายการที่บันทึกมีกระเป๋าที่ key อาจหายไปแล้ว)
+    _wallets = [];
+    _activeSlot = -1;
+    _credentials = null;
+    _address = null;
+    if (!keepGeneratedSeed || !_seedGeneratedHere) {
+      _mnemonic = null;
+      _seedGeneratedHere = false;
+    }
+    if (slots.isEmpty) return false;
+    for (final slot in slots) {
+      try {
+        await _storage.delete(key: 'tpix_pk_$slot');
+      } catch (e) {
+        debugPrint('discardUnsavedWallets: key delete failed ${e.runtimeType}');
+      }
+    }
+    // HD index เริ่มที่ 0 ใหม่ — ไม่งั้นสร้างอีกครั้งได้ index 1 ซึ่งกู้จาก 12 คำแล้วไม่เจอ
+    try {
+      await _storage.delete(key: _keyHdNext);
+    } catch (e) {
+      debugPrint('discardUnsavedWallets: hd index reset failed ${e.runtimeType}');
+    }
+    return true;
+  }
+
   /// Switch to a different wallet
   Future<void> switchWallet(int slot) async {
     final wallet = _wallets.firstWhere(
@@ -288,6 +330,19 @@ class WalletService {
     _wallets.removeAt(index);
     // บันทึกรายการก่อน — ถ้าขั้นถัดไปล้ม กระเป๋าที่ลบต้องไม่กลับมาตอนเปิดแอพใหม่
     await _saveWalletList();
+    // ย้ายช่องที่ใช้งานไปใบอื่นที่ยังมี key "ก่อน" ลบ key — แอปถูกปิดกลางทาง ต้องไม่เหลือ active slot
+    // ที่ชี้ key ที่ลบไปแล้ว (เดิม: PIN ถูกแต่ปลดล็อกไม่ได้ตลอดไป ขึ้นว่า PIN ผิด)
+    // ย้ายไม่สำเร็จก็ต้องลบ key ของใบนี้ต่อ — ผู้ใช้สั่งลบแล้ว (ตอนปลดล็อกครั้งหน้าจะหาใบที่มี key เอง)
+    if (_activeSlot == slot) {
+      _activeSlot = -1;
+      _credentials = null;
+      _address = null;
+      try {
+        await _loadActiveCredentials();
+      } catch (e) {
+        debugPrint('deleteWallet: switch to another wallet failed ${e.runtimeType}');
+      }
+    }
     await _storage.delete(key: 'tpix_pk_$slot');
     // ช่องนี้จะถูกแจกให้กระเป๋าใหม่ซ้ำ → ล้างข้อมูลที่ผูกกับเลขช่องให้หมด
     // ล้มก็ต้องไปต่อ — ไม่งั้นช่องที่ใช้งานยังชี้กระเป๋าที่ key ถูกลบไปแล้ว
@@ -298,10 +353,7 @@ class WalletService {
       debugPrint('deleteWallet: slot data cleanup failed ${e.runtimeType}');
     }
 
-    // If deleted active wallet, switch to first remaining
-    if (_activeSlot == slot && _wallets.isNotEmpty) {
-      await switchWallet(_wallets.first.slot);
-    } else if (_wallets.isEmpty) {
+    if (_wallets.isEmpty) {
       _activeSlot = -1;
       _credentials = null;
       _address = null;
@@ -548,16 +600,36 @@ class WalletService {
       _activeSlot = _wallets.first.slot;
     }
 
-    // Load active wallet credentials
-    if (_activeSlot > 0) {
-      final pk = await _storage.read(key: 'tpix_pk_$_activeSlot');
-      if (pk != null) {
-        _credentials = EthPrivateKey.fromHex(pk);
-        _address = activeWallet?.address;
-      }
-    }
+    await _loadActiveCredentials();
 
     return _credentials != null;
+  }
+
+  /// โหลด key ของช่องที่ใช้งาน — ช่องนั้นไม่อยู่ในรายการหรือ key หาย (เช่นแอปถูกปิดกลางการลบ
+  /// ในรุ่นก่อน) → ใช้ใบแรกที่ยังมี key แล้วจำช่องใหม่ไว้ ไม่งั้น PIN ถูกแต่เข้าแอปไม่ได้ตลอดไป
+  Future<void> _loadActiveCredentials() async {
+    final slots = [
+      if (_wallets.any((w) => w.slot == _activeSlot)) _activeSlot,
+      for (final w in _wallets)
+        if (w.slot != _activeSlot) w.slot,
+    ];
+    for (final slot in slots) {
+      final pk = await _storage.read(key: 'tpix_pk_$slot');
+      if (pk == null) continue;
+      _credentials = EthPrivateKey.fromHex(pk);
+      if (slot != _activeSlot) {
+        debugPrint('unlock: active slot had no key, fell back to another wallet');
+        _activeSlot = slot;
+        try {
+          await _storage.write(key: _keyActiveSlot, value: slot.toString());
+        } catch (e) {
+          // จำช่องใหม่ไม่ได้ก็ยังเข้าแอปได้ — ครั้งหน้าก็หาใบที่มี key แบบเดียวกันอีก
+          debugPrint('unlock: could not store the new active slot ${e.runtimeType}');
+        }
+      }
+      _address = activeWallet?.address;
+      return;
+    }
   }
 
   /// Load wallet data from storage (used by biometric unlock after token verification)
@@ -583,14 +655,7 @@ class WalletService {
       _activeSlot = _wallets.first.slot;
     }
 
-    // Load active wallet credentials
-    if (_activeSlot > 0) {
-      final pk = await _storage.read(key: 'tpix_pk_$_activeSlot');
-      if (pk != null) {
-        _credentials = EthPrivateKey.fromHex(pk);
-        _address = activeWallet?.address;
-      }
-    }
+    await _loadActiveCredentials();
 
     // Reset failed attempts on successful biometric unlock
     await _storage.delete(key: _keyPinAttempts);

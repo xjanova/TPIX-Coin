@@ -8,6 +8,7 @@ import '../core/locale_provider.dart';
 import '../core/theme.dart';
 import '../core/themes/theme_bundle.dart';
 import '../core/themes/widgets/screen_background.dart';
+import '../utils/secure_clipboard.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/obsidian/obsidian_screen_header.dart';
 import 'pin_screen.dart';
@@ -36,7 +37,7 @@ class _BackupScreenState extends State<BackupScreen> {
   void initState() {
     super.initState();
     _mnemonic = widget.mnemonic;
-    // Prevent screenshots
+    // ซ่อนแถบระบบระหว่างแสดงวลี (ไม่ได้กันการจับภาพหน้าจอ — ยังไม่มี FLAG_SECURE)
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
     // Auto-clear mnemonic after 60 seconds
     _autoClearTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -183,8 +184,8 @@ class _BackupScreenState extends State<BackupScreen> {
                 label: l.t('backup.copy'),
                 trailingIcon: Icons.copy_rounded,
                 onPressed: () {
-                  Clipboard.setData(ClipboardData(text: _mnemonic));
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l.t('backup.copied'))));
+                  SecureClipboard.copy(_mnemonic);
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l.t('backup.copiedAutoClear'))));
                 },
               ),
             ],
@@ -334,9 +335,9 @@ class _BackupScreenState extends State<BackupScreen> {
                   Center(
                     child: TextButton.icon(
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: _mnemonic));
+                        SecureClipboard.copy(_mnemonic);
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(l.t('backup.copied')), backgroundColor: AppTheme.success),
+                          SnackBar(content: Text(l.t('backup.copiedAutoClear')), backgroundColor: AppTheme.success),
                         );
                       },
                       icon: const Icon(Icons.copy, size: 18, color: AppTheme.primary),

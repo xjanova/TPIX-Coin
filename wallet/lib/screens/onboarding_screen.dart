@@ -59,6 +59,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
 
     final provider = context.read<WalletProvider>();
     try {
+      // ย้อนกลับมาจากหน้าสำรอง/ตั้ง PIN แล้วกดสร้างอีกครั้ง → ทิ้งกระเป๋าที่ยังไม่บันทึกก่อน
+      // (ได้ 12 คำชุดเดิม ไม่ใช่กระเป๋าใบที่สองจาก seed เดียวกัน)
+      await provider.discardUnsavedWallets(keepGeneratedSeed: true);
+      if (!mounted) return;
       final result = await provider.createWallet(name: name.isEmpty ? null : name);
       if (!mounted) return;
       Navigator.push(
@@ -132,7 +136,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     return result;
   }
 
-  void _importWallet() {
+  Future<void> _importWallet() async {
+    // สร้างไว้แล้วย้อนกลับมานำเข้าแทน → กระเป๋า/12 คำที่ยังไม่บันทึกต้องไม่ติดไปกับกระเป๋าที่นำเข้า
+    await context.read<WalletProvider>().discardUnsavedWallets();
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const ImportScreen()),

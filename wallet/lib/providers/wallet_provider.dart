@@ -361,6 +361,22 @@ class WalletProvider extends ChangeNotifier {
     }
   }
 
+  /// ย้อนกลับมาหน้าแรกก่อนตั้ง PIN (ยังไม่มีกระเป๋าบันทึกในเครื่อง) → ทิ้งกระเป๋าที่ยังไม่บันทึก
+  /// เรียกจากหน้าเริ่มต้นก่อนสร้าง/นำเข้าทุกครั้ง · มีกระเป๋าในเครื่องแล้ว = ไม่ทำอะไร
+  Future<void> discardUnsavedWallets({bool keepGeneratedSeed = false}) async {
+    try {
+      final discarded = await _walletService.discardUnsavedWallets(keepGeneratedSeed: keepGeneratedSeed);
+      if (!discarded) return;
+      _mnemonicClearTimer?.cancel();
+      _mnemonic = null;
+      _address = null;
+      _clearWalletScopedState();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('discardUnsavedWallets: ${e.runtimeType}');
+    }
+  }
+
   /// Import from mnemonic
   Future<void> importFromMnemonic(String mnemonic, {String? name}) async {
     _isLoading = true;
