@@ -980,6 +980,27 @@ class WalletConnectService extends ChangeNotifier {
     );
   }
 
+  /// ที่มาของคำขอตัวหน้าสุดตาม WalletConnect Verify (SDK ตรวจทุกคำขอ แบบเดียวกับตอนขอเชื่อมต่อ)
+  /// ★ เดิมการ์ดโชว์ "คำขอจาก {host}" จาก metadata ที่เว็บตั้งเอง — ไม่ได้บอกว่าคำขอนี้มาจากไหนจริง
+  /// null = ไม่รู้จัก session ของคำขอ
+  WcOrigin? get pendingRequestOrigin {
+    final request = pendingRequest;
+    if (request == null) return null;
+    final peer = peerOf(request.topic);
+    if (peer == null) return null;
+    VerifyContext? context;
+    try {
+      final stored = _walletKit?.pendingRequests.get(request.id.toString());
+      // id ซ้ำได้ (เว็บตั้งเอง) — ใช้ผลตรวจเฉพาะเมื่อเป็นคำขอเดียวกัน
+      if (stored != null && stored.topic == request.topic && stored.method == request.method) {
+        context = stored.verifyContext;
+      }
+    } catch (_) {
+      context = null;
+    }
+    return WcOrigin.check(context, peer.url);
+  }
+
   /// เว็บเจ้าของคำขอ (ชื่อ / ที่อยู่) — null = ไม่รู้จัก session นั้น
   PairingMetadata? peerOf(String topic) {
     try {

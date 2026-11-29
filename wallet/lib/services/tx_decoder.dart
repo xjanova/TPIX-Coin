@@ -747,7 +747,8 @@ class TxFeeQuote {
   /// โหนดบอกว่าธุรกรรมนี้จะล้ม / ยอดไม่พอ — ควรโชว์เป็นคำเตือน
   bool get isProblem => state == TxFeeState.revert || state == TxFeeState.insufficient;
 
-  /// ข้อความต่อท้าย "ค่าธรรมเนียมเครือข่ายสูงสุด:"
+  /// ข้อความต่อท้าย "ค่าธรรมเนียมเครือข่ายโดยประมาณ:"
+  /// ★ ไม่ใช่เพดาน — ตอนส่งจริง [WalletService] อ่านราคาแก๊สของโหนดใหม่ (ป้ายเดิม "สูงสุด" ไม่ตรงความจริง)
   String text(String Function(String key) t, ChainConfig chain) => switch (state) {
         TxFeeState.free => t('txr.feeFree'),
         TxFeeState.ok => '≈ ${TxDecoder.feeText(maxFeeWei!, chain)}',

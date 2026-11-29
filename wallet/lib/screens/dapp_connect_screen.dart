@@ -358,14 +358,6 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
         },
       );
 
-  /// "คำขอจาก tpix.online" — null = ไม่รู้จัก session นั้น
-  String? _requestFrom(LocaleProvider l, WalletConnectService wc) {
-    final request = wc.pendingRequest;
-    final url = request == null ? null : wc.peerOf(request.topic)?.url;
-    final host = url == null ? '' : (Uri.tryParse(url)?.host ?? '');
-    return host.isEmpty ? null : _fill(l.t('wc.requestFrom'), {'host': host});
-  }
-
   @override
   Widget build(BuildContext context) {
     final l = context.watch<LocaleProvider>();
@@ -550,7 +542,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   }
 
   /// ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
-  Widget _buildOriginInfo(LocaleProvider l, WcOrigin origin, AppColors c) {
+  Widget _buildOriginInfo(LocaleProvider l, WcOrigin origin, AppColors c, {String keyPrefix = 'wc-origin'}) {
     final danger = origin.isDanger;
     final verified = origin.level == WcOriginLevel.verified;
     final color = danger
@@ -564,7 +556,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
             ? Icons.verified_rounded
             : Icons.help_outline_rounded;
     return Container(
-      key: ValueKey(danger ? 'wc-origin-warning' : 'wc-origin-${origin.level.name}'),
+      key: ValueKey(danger ? '$keyPrefix-warning' : '$keyPrefix-${origin.level.name}'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: color.withValues(alpha: danger ? 0.12 : 0.07),
@@ -687,7 +679,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     final request = wc.pendingRequest!;
     _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
-    final from = _requestFrom(l, wc);
+    final origin = wc.pendingRequestOrigin;
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
     final tx = _txDescription(l, view);
@@ -730,9 +722,9 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               ),
             ],
           ),
-          if (from != null) ...[
-            const SizedBox(height: TpixGap.xs),
-            Text(from, style: TextStyle(color: c.textSec, fontSize: 12.5)),
+          if (origin != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            _buildOriginInfo(l, origin, c, keyPrefix: 'wc-req-origin'),
           ],
           if (signWith != null) ...[
             const SizedBox(height: TpixGap.xs),

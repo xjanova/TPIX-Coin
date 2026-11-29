@@ -155,6 +155,24 @@ extension _DAppObsidian on _DAppConnectScreenState {
     );
   }
 
+  /// ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
+  /// ใช้ทั้งการ์ดขอเชื่อมต่อและการ์ดคำขอเซ็น ([keyPrefix] แยกกันให้เทสต์หาเจอ)
+  Widget _obsOriginNotice(LocaleProvider l, WcOrigin origin, {String keyPrefix = 'wc-origin'}) => ObsidianNotice(
+        key: ValueKey(origin.isDanger ? '$keyPrefix-warning' : '$keyPrefix-${origin.level.name}'),
+        tone: origin.isDanger
+            ? ObsidianTone.danger
+            : origin.level == WcOriginLevel.verified
+                ? ObsidianTone.success
+                : ObsidianTone.info,
+        icon: origin.isDanger
+            ? Icons.gpp_bad_rounded
+            : origin.level == WcOriginLevel.verified
+                ? Icons.verified_rounded
+                : Icons.help_outline_rounded,
+        lines: [_originText(l, origin)],
+        emphasizeFirst: origin.isDanger,
+      );
+
   Widget _obsDappIcon(String? url, double size) {
     final placeholder = SizedBox(
       width: size,
@@ -227,22 +245,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
             style: st.mono(fontSize: 12.5, color: ObsidianColors.cyan),
           ),
           const SizedBox(height: 12),
-          // ที่มาของเว็บตาม WalletConnect Verify — แดง = อาจเป็นเว็บปลอม (ผู้ใช้ยังตัดสินใจเองได้)
-          ObsidianNotice(
-            key: ValueKey(origin.isDanger ? 'wc-origin-warning' : 'wc-origin-${origin.level.name}'),
-            tone: origin.isDanger
-                ? ObsidianTone.danger
-                : origin.level == WcOriginLevel.verified
-                    ? ObsidianTone.success
-                    : ObsidianTone.info,
-            icon: origin.isDanger
-                ? Icons.gpp_bad_rounded
-                : origin.level == WcOriginLevel.verified
-                    ? Icons.verified_rounded
-                    : Icons.help_outline_rounded,
-            lines: [_originText(l, origin)],
-            emphasizeFirst: origin.isDanger,
-          ),
+          _obsOriginNotice(l, origin),
           const SizedBox(height: 10),
           Text(
             l.t('wc.wantsToConnect'),
@@ -268,7 +271,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
     final request = wc.pendingRequest!;
     _syncCard(request); // คำขอคนละตัว (แม้ id ซ้ำ) = อ่านใหม่ / หน่วงปุ่มใหม่ / ติ๊กใหม่
     final view = wc.pendingRequestView!;
-    final from = _requestFrom(l, wc);
+    final origin = wc.pendingRequestOrigin;
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
     final tx = _txDescription(l, view);
@@ -301,9 +304,9 @@ extension _DAppObsidian on _DAppConnectScreenState {
               ),
             ],
           ),
-          if (from != null) ...[
-            const SizedBox(height: 4),
-            Text(from, style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
+          if (origin != null) ...[
+            const SizedBox(height: 8),
+            _obsOriginNotice(l, origin, keyPrefix: 'wc-req-origin'),
           ],
           if (signWith != null) ...[
             const SizedBox(height: 4),
