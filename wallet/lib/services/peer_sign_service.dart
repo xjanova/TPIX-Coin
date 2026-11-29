@@ -177,12 +177,21 @@ class PeerSignService {
     return await PeerRequestGate.run(() => _handle(context, uri)) ?? true;
   }
 
+  /// เวลาที่ตอบ busy ครั้งล่าสุด — ดู [_answerBusy]
+  DateTime? _lastBusyAnswer;
+
   /// ตอบ error=busy เฉพาะคำขอที่ callback อยู่ในรายการที่เชื่อถือ + nonce ถูกรูป (ไม่งั้นเงียบ)
+  /// ★ ไม่เกินหนึ่งครั้งต่อ 5 วิ: การตอบ = เปิดแอปปลายทางขึ้นมาทับกระเป๋า และลิงก์ sign แอปไหนก็ยิงรัว ๆ ได้
+  ///   ไม่จำกัด = ผู้ใช้ถูกดึงออกจากหน้ายืนยัน/หน้าใส่ PIN ซ้ำไปซ้ำมา
   Future<void> _answerBusy(Uri uri) async {
     final nonce = uri.queryParameters['nonce'];
     final cbUri = Uri.tryParse(uri.queryParameters['callback'] ?? '');
     if (nonce == null || !RegExp(r'^[a-fA-F0-9]{8,64}$').hasMatch(nonce)) return;
     if (cbUri == null || !_allowedCallbackSchemes.contains(cbUri.scheme)) return;
+    final now = DateTime.now();
+    final last = _lastBusyAnswer;
+    if (last != null && now.difference(last).abs() < const Duration(seconds: 5)) return;
+    _lastBusyAnswer = now;
     await _sendCallback(cbUri, nonce: nonce, error: 'busy');
   }
 

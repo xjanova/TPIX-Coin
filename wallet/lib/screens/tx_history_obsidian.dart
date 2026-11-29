@@ -328,7 +328,7 @@ extension _ObsidianActivity on _TxHistoryScreenState {
       ],
     );
     return ObsidianPressable(
-      onTap: () => _obsShowDetail(it, l),
+      onTap: () => _obsShowDetail(it, l, unverified: unverified),
       semanticLabel: '$title ${amount ?? ''} $rowStatus',
       pressedScale: 0.985,
       child: Padding(

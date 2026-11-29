@@ -194,12 +194,14 @@ class TxDecoded {
     return r;
   }
 
-  /// ชื่อของสัญญาปลายทาง: DEX/สะพานที่แอปรู้จัก หรือโทเค็นที่รู้จัก (approve/transfer เรียกที่สัญญาโทเค็นเอง)
+  /// ชื่อของสัญญาปลายทาง: DEX/สะพานที่แอปรู้จัก หรือโทเค็นที่แอปติดมาให้ (approve/transfer เรียกที่สัญญาโทเค็นเอง)
   /// null = สัญญาที่แอปไม่รู้จัก
+  /// ★ โทเค็นที่ผู้ใช้เพิ่มเองไม่ได้ป้ายตรงนี้ — ชื่อตั้งเองได้ ("USDT" ปลอม) บรรทัด "สัญญา: 0x… (USDT)"
+  ///   จะดูเหมือนแอปรับรองสัญญานั้น (หัวข้อธุรกรรมยังโชว์ชื่อ + ที่อยู่ย่อของมันตามเดิม)
   String? get targetName {
     if (targetLabel != null) return targetLabel;
     final t = token;
-    if (t != null && t.known && t.address.toLowerCase() == target.toLowerCase()) return t.symbol;
+    if (t != null && t.known && t.bundled && t.address.toLowerCase() == target.toLowerCase()) return t.symbol;
     return null;
   }
 }
@@ -477,14 +479,16 @@ class TxDecoder {
             ...flags(),
             if (signer != null && recipient.toLowerCase() != signer.toLowerCase()) TxWarning.swapToOther,
             // router ที่ไม่รู้จัก + ส่งเหรียญหลักไปด้วย = เหรียญออกจากกระเป๋าทันที ตัวเลข "ได้อย่างน้อย" รับรองไม่ได้ → แดง
-            if (targetLabel == null)
-              fn.nativeIn && value > BigInt.zero ? TxWarning.unknownRouterValue : TxWarning.unknownRouter,
+            // ★ ดูที่ value อย่างเดียว ไม่ดูว่าฟังก์ชันเป็นแบบ "จ่ายด้วยเหรียญหลัก" ไหม — เดิมเลือกฟังก์ชันแบบ
+            //   จ่ายด้วยโทเค็น (swapExactTokensForTokens) แล้วแนบเหรียญหลักไปด้วย ก็หลบเหลือแค่เหลืองได้
+            if (targetLabel == null) value > BigInt.zero ? TxWarning.unknownRouterValue : TxWarning.unknownRouter,
             ...lookalike(tokenIn),
             if (tokenOut.lookalike)
               TxWarning.lookalikeTokenOut
             else if (!tokenOut.bundled)
               TxWarning.unverifiedTokenOut,
-            ...valueWarn,
+            // (router ไม่รู้จัก + มี value = คำเตือนแดงข้างบนบอกจำนวนที่ส่งแล้ว ไม่ต้องซ้ำ)
+            if (targetLabel != null || value == BigInt.zero) ...valueWarn,
           ],
         );
     }
