@@ -86,6 +86,36 @@ class WcSignParams {
 }
 
 // ================================================================
+//  eth_signTypedData / eth_signTypedData_v4
+// ================================================================
+
+/// params ของ typed data — มาตรฐาน [ที่อยู่, typedData] · บางเว็บสลับเป็น [typedData, ที่อยู่]
+/// ★ [json] คือข้อความเดียวกับที่การ์ดโชว์ และเป็นตัวที่ถูกถอดไปคำนวณ digest ของ EIP-712 —
+///   ของที่ผู้ใช้อ่านกับของที่เซ็นมาจากสตริงเดียวกันเสมอ
+class WcTypedDataParams {
+  final String json;
+
+  /// ที่อยู่ที่เว็บขอให้เซ็น — null = ไม่ได้ระบุ
+  final String? address;
+
+  const WcTypedDataParams(this.json, this.address);
+
+  static WcTypedDataParams parse(dynamic params) {
+    if (params is! List) return WcTypedDataParams(_text(params), null);
+    if (params.isEmpty) return const WcTypedDataParams('', null);
+    if (params.length == 1) return WcTypedDataParams(_text(params[0]), null);
+    final first = params[0];
+    final second = params[1];
+    final firstIsAddress = first is String && _addressShape.hasMatch(first);
+    final secondIsAddress = second is String && _addressShape.hasMatch(second);
+    if (secondIsAddress && !firstIsAddress) return WcTypedDataParams(_text(first), second);
+    return WcTypedDataParams(_text(second), firstIsAddress ? first : null);
+  }
+
+  static String _text(dynamic data) => data is String ? data : jsonEncode(data);
+}
+
+// ================================================================
 //  ที่อยู่ที่เว็บขอ vs กระเป๋าที่เปิดอยู่
 // ================================================================
 
@@ -515,11 +545,11 @@ class WcRequestView {
         );
       case 'eth_signTypedData':
       case 'eth_signTypedData_v4':
-        final data = params is List && params.length > 1 ? params[1] : params;
         return WcRequestView(
           kind: WcRequestKind.signTypedData,
           method: method,
-          body: data is String ? data : jsonEncode(data),
+          // ตัวเดียวกับที่ _handleSignTypedData เอาไปคำนวณ digest (รวมกรณีเว็บสลับลำดับ params)
+          body: WcTypedDataParams.parse(params).json,
           chainName: chain?.name,
           chain: chain,
           signer: signer,

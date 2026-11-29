@@ -7,7 +7,7 @@ import 'package:bip32/bip32.dart' as bip32;
 import 'package:crypto/crypto.dart' show Hmac, sha256;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hex/hex.dart';
-import 'package:web3dart/crypto.dart' show bytesToHex, keccak256, keccakAscii;
+import 'package:web3dart/crypto.dart' show bytesToHex, keccak256, keccakAscii, sign;
 import 'package:web3dart/web3dart.dart';
 import '../models/chain_config.dart';
 import '../models/wallet_info.dart';
@@ -1231,6 +1231,42 @@ class WalletService {
       signature[signature.length - 1] += 27;
     }
     return '0x${HEX.encode(signature)}';
+  }
+
+  /// เซ็น digest 32 ไบต์ตรง ๆ (ไม่มี prefix ของ EIP-191) — ใช้กับ EIP-712 (eth_signTypedData_v4)
+  /// ★ ห้ามเปิดให้เว็บส่ง digest มาเอง: digest ต้องคำนวณในแอปจาก typed data ที่ผู้ใช้เห็นเท่านั้น
+  ///
+  /// [expectedAddress] = กระเป๋าที่เว็บขอให้เซ็น — ไม่ตรงกับใบที่เปิดอยู่ → [WalletChangedException] ไม่เซ็น
+  String signTypedDataDigest(Uint8List digest, {String? expectedAddress}) {
+    final credentials = _credentials;
+    final from = _address;
+    if (credentials == null) throw Exception('Wallet not unlocked');
+    if (expectedAddress != null && (from == null || expectedAddress.toLowerCase() != from.toLowerCase())) {
+      throw const WalletChangedException();
+    }
+    return signDigestWith(credentials, digest);
+  }
+
+  /// secp256k1 บน digest ที่ให้มา → 0x + r(32) s(32) v(1) · v = 27/28 (รูปแบบเดียวกับ personal_sign)
+  @visibleForTesting
+  static String signDigestWith(EthPrivateKey credentials, Uint8List digest) {
+    if (digest.length != 32) throw ArgumentError('digest must be 32 bytes');
+    final sig = sign(digest, credentials.privateKey);
+    final out = Uint8List(65)
+      ..setRange(0, 32, _uint256Bytes(sig.r))
+      ..setRange(32, 64, _uint256Bytes(sig.s));
+    out[64] = sig.v < 27 ? sig.v + 27 : sig.v;
+    return '0x${HEX.encode(out)}';
+  }
+
+  static Uint8List _uint256Bytes(BigInt n) {
+    final out = Uint8List(32);
+    var v = n;
+    for (var i = 31; i >= 0 && v > BigInt.zero; i--) {
+      out[i] = (v & BigInt.from(0xff)).toInt();
+      v = v >> 8;
+    }
+    return out;
   }
 
   // ================================================================
