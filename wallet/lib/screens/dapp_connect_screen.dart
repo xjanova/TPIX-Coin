@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -76,6 +77,13 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
   /// id คำขอที่ข้อความยาวเกินกล่อง (โชว์บรรทัด "เลื่อนอ่านให้จบ")
   int? _msgOverflowId;
 
+  /// กันแตะพลาด: คำขอใหม่ขึ้นมาแทนที่ (ตำแหน่งปุ่มยืนยันเดิม) → ปุ่มยืนยันกดไม่ได้ [armDelay] แรก
+  /// ★ แตะสองทีรัว ๆ ไม่ให้ทีที่สองไปยืนยันคำขอถัดไปที่ผู้ใช้ยังไม่ทันเห็น
+  static const armDelay = Duration(milliseconds: 700);
+  int? _shownRequestId;
+  int? _armedRequestId;
+  Timer? _armTimer;
+
   @override
   void initState() {
     super.initState();
@@ -92,6 +100,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     // ข้อความค้างจากรอบนี้ไม่ต้องโผล่ตอนเปิดหน้าครั้งหน้า (ไม่แจ้ง listener — ต้นไม้กำลังถูกรื้อ)
     if (_live.isEmpty) _wc.clearNotice(notify: false);
     _msgScroll.dispose();
+    _armTimer?.cancel();
     super.dispose();
   }
 
@@ -165,6 +174,19 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       });
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
+
+  /// ปุ่มยืนยันของคำขอ [requestId] พร้อมกดหรือยัง — เห็นคำขอนี้ครั้งแรก = เริ่มนับ [armDelay]
+  /// (เรียกระหว่าง build ได้: ไม่ setState ตรงนี้ ตัวจับเวลาค่อย setState ทีหลัง)
+  bool _armed(int requestId) {
+    if (_shownRequestId != requestId) {
+      _shownRequestId = requestId;
+      _armTimer?.cancel();
+      _armTimer = Timer(armDelay, () {
+        if (mounted) setState(() => _armedRequestId = requestId);
+      });
+    }
+    return _armedRequestId == requestId;
+  }
 
   /// คำขอเซ็นข้อความ/typed data ต้องอ่านข้อความครบก่อน (ธุรกรรมใช้ช่องติ๊ก "ตรวจแล้ว" ตามความเสี่ยงแทน)
   bool _messageUnread(int requestId, TxDescription? tx) => tx == null && _msgReadId != requestId;
@@ -651,6 +673,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     final hint = tx == null ? _messageHint(l, request.id, body) : null;
     final unread = _messageUnread(request.id, tx);
     final signWith = _signWithText(l, view);
+    final armed = _armed(request.id);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -777,7 +800,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   filled: true,
                   loading: _action == 'approveRequest',
                   // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
-                  onTap: locked || (needsAck && !acked) || unread
+                  onTap: locked || (needsAck && !acked) || unread || !armed
                       ? null
                       : () => _approveRequest(wc, request.id, request.method),
                 ),

@@ -37,6 +37,7 @@
 /// Developed by Xman Studio
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -82,6 +83,68 @@ class SignerMatch {
   const SignerMatch(this.kind, {this.wallet});
 }
 
+/// ปุ่มยืนยันของแผ่นคำขอจากแอปอื่น กดไม่ได้ช่วงนี้หลังแผ่นขึ้น (กันแตะพลาด)
+const peerArmDelay = Duration(milliseconds: 700);
+
+/// คำขอจากภายนอกทีละอัน: เซ็น / เซ็น typed / ส่งธุรกรรม (PeerSignService) + เชื่อม TPIX Trade (PeerLinkService)
+/// ★ เดิมหน้าแรกยิงสองตัวโดยไม่รอ → ลิงก์สองอันซ้อนแผ่นสองแผ่น ปุ่มยืนยันตรงตำแหน่งเดียวกัน
+///   แผ่น "เชื่อมกระเป๋า" ที่ดูไม่มีพิษภัยบังแผ่น sign-tx ได้ แล้วแตะสองทีก็ยืนยันทั้งคู่
+class PeerRequestGate {
+  PeerRequestGate._();
+
+  static bool _busy = false;
+
+  /// มีคำขอจากภายนอกเปิดอยู่
+  static bool get busy => _busy;
+
+  /// รัน [task] ถ้าไม่มีคำขออื่นเปิดอยู่ — null = มีอยู่แล้ว ไม่ได้รัน · finally ปลดธงเสมอ (ค้างไม่ได้)
+  static Future<T?> run<T>(Future<T> Function() task) async {
+    if (_busy) return null;
+    _busy = true;
+    try {
+      return await task();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @visibleForTesting
+  static void debugReset() => _busy = false;
+}
+
+/// ห่อปุ่มยืนยันของแผ่นที่เป็น StatelessWidget — [builder] ได้ armed = false ใน [delay] แรก
+class PeerArmDelay extends StatefulWidget {
+  final Widget Function(BuildContext context, bool armed) builder;
+  final Duration delay;
+
+  const PeerArmDelay({super.key, required this.builder, this.delay = peerArmDelay});
+
+  @override
+  State<PeerArmDelay> createState() => _PeerArmDelayState();
+}
+
+class _PeerArmDelayState extends State<PeerArmDelay> {
+  bool _armed = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(widget.delay, () {
+      if (mounted) setState(() => _armed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _armed);
+}
+
 class PeerSignService {
   PeerSignService._();
   static final PeerSignService _instance = PeerSignService._();
@@ -105,6 +168,25 @@ class PeerSignService {
   /// Caller (HomeScreen._handleDeepLink) checks the return value to know
   /// whether this URI was consumed.
   Future<bool> tryHandle(BuildContext context, Uri uri) async {
+    if (uri.scheme != 'tpixwallet' || !const {'sign', 'sign-typed', 'sign-tx'}.contains(uri.host)) return false;
+    // มีแผ่นคำขออื่นเปิดอยู่ → ไม่ซ้อนแผ่น · callback + nonce ถูกรูป = บอกแอปที่ขอว่า busy
+    if (PeerRequestGate.busy) {
+      await _answerBusy(uri);
+      return true;
+    }
+    return await PeerRequestGate.run(() => _handle(context, uri)) ?? true;
+  }
+
+  /// ตอบ error=busy เฉพาะคำขอที่ callback อยู่ในรายการที่เชื่อถือ + nonce ถูกรูป (ไม่งั้นเงียบ)
+  Future<void> _answerBusy(Uri uri) async {
+    final nonce = uri.queryParameters['nonce'];
+    final cbUri = Uri.tryParse(uri.queryParameters['callback'] ?? '');
+    if (nonce == null || !RegExp(r'^[a-fA-F0-9]{8,64}$').hasMatch(nonce)) return;
+    if (cbUri == null || !_allowedCallbackSchemes.contains(cbUri.scheme)) return;
+    await _sendCallback(cbUri, nonce: nonce, error: 'busy');
+  }
+
+  Future<bool> _handle(BuildContext context, Uri uri) async {
     if (uri.scheme != 'tpixwallet') return false;
     if (uri.host == 'sign-typed') {
       return _tryHandleTyped(context, uri);
@@ -1237,6 +1319,25 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
   /// ติ๊ก "ตรวจแล้ว" ของธุรกรรมเสี่ยงสูง — เปิดหน้าใหม่ต้องติ๊กใหม่
   bool _acked = false;
 
+  /// กันแตะพลาด: ปุ่มยืนยันกดไม่ได้ [peerArmDelay] แรกหลังแผ่นขึ้น
+  /// (แผ่นใหม่ขึ้นตรงที่นิ้วกำลังแตะอยู่ — แตะสองทีรัว ๆ ต้องไม่ยืนยันแผ่นที่ยังไม่ทันอ่าน)
+  bool _armed = false;
+  Timer? _armTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _armTimer = Timer(peerArmDelay, () {
+      if (mounted) setState(() => _armed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _armTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isThai = widget.isThai;
@@ -1247,7 +1348,7 @@ class _SignConfirmSheetState extends State<_SignConfirmSheet> {
     final signerAddress = widget.signerAddress;
     final addressVerified = widget.addressVerified;
     final tx = widget.tx;
-    final canConfirm = tx == null || !tx.needsAck || _acked;
+    final canConfirm = _armed && (tx == null || !tx.needsAck || _acked);
     final named = signerName != null && signerName.isNotEmpty ? ' "$signerName"' : '';
 
     // ── กระเป๋าที่จะเซ็น (ที่อยู่เต็ม ไม่ย่อ) ──

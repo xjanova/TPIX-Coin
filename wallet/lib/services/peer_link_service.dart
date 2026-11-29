@@ -25,6 +25,7 @@ import '../core/themes/tokens.dart';
 import '../providers/wallet_provider.dart';
 import '../utils/peer_app.dart';
 import 'bug_reporter.dart';
+import 'peer_sign_service.dart' show PeerArmDelay, PeerRequestGate;
 
 class PeerLinkService {
   PeerLinkService._();
@@ -39,7 +40,16 @@ class PeerLinkService {
   /// รับ `tpixwallet://connect?from=<address ฝั่ง Trade ถ้ามี>` จาก TPIX Trade
   ///
   /// ยืนยันกับผู้ใช้ก่อน (แอปอื่นเป็นคนเริ่ม) แล้วส่งกลับพร้อมลายเซ็น
+  /// ทีละคำขอกับแผ่นเซ็นของ [PeerSignService] — มีแผ่นอื่นเปิดอยู่ = ไม่ขึ้นแผ่นนี้ซ้อน
   Future<void> handleConnect(BuildContext context, Uri uri) async {
+    if (PeerRequestGate.busy) {
+      BugReporter.I.breadcrumb('connect request ignored: another request sheet is open');
+      return;
+    }
+    await PeerRequestGate.run(() => _handleConnect(context, uri));
+  }
+
+  Future<void> _handleConnect(BuildContext context, Uri uri) async {
     final wallet = context.read<WalletProvider>();
     final isThai = context.read<LocaleProvider>().isThai;
 
@@ -227,16 +237,20 @@ class PeerLinkService {
                 ),
                 const SizedBox(width: TpixGap.md),
                 Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.of(sheetCtx).pop(true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.accent,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(TpixRadius.md),
+                  // กันแตะพลาด: กดได้หลังแผ่นขึ้นครบ 700 ms
+                  child: PeerArmDelay(
+                    builder: (_, armed) => FilledButton(
+                      key: const ValueKey('peer-connect-confirm'),
+                      onPressed: armed ? () => Navigator.of(sheetCtx).pop(true) : null,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.accent,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(TpixRadius.md),
+                        ),
                       ),
+                      child: Text(isThai ? 'เชื่อมและยืนยัน' : 'Link & verify'),
                     ),
-                    child: Text(isThai ? 'เชื่อมและยืนยัน' : 'Link & verify'),
                   ),
                 ),
               ],

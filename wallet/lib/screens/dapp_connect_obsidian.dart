@@ -285,6 +285,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
     final hint = tx == null ? _messageHint(l, request.id, body) : null;
     final unread = _messageUnread(request.id, tx);
     final signWith = _signWithText(l, view);
+    final armed = _armed(request.id);
     return ObsidianPanel(
       surface: ObsidianCards.tinted(danger ? ObsidianColors.danger : ObsidianColors.orange, radius: 22),
       padding: const EdgeInsets.all(16),
@@ -413,7 +414,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
                   height: 52,
                   loading: _action == 'approveRequest',
                   // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน · ข้อความเซ็น = ต้องอ่านจนจบก่อน
-                  onPressed: locked || (needsAck && !acked) || unread
+                  onPressed: locked || (needsAck && !acked) || unread || !armed
                       ? null
                       : () => _approveRequest(wc, request.id, request.method),
                 ),
