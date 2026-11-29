@@ -746,20 +746,29 @@ extension _ObsidianHome on _HomeScreenState {
             ],
           ),
           const SizedBox(height: 6),
-          for (final tx in recent) _obsTxRow(tx, st),
+          for (final tx in recent)
+            _obsTxRow(tx, st, l, unverified: isUnverifiedTokenTx(tx, userTokens: wallet.tokens)),
         ],
       ),
     );
   }
 
-  Widget _obsTxRow(TxRecord tx, ObsidianStyle st) {
+  Widget _obsTxRow(TxRecord tx, ObsidianStyle st, LocaleProvider l, {bool unverified = false}) {
     final sent = tx.direction == 'sent';
+    // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" และไม่ยืมโลโก้ตามชื่อ (ชื่อ "USDT" ปลอมได้)
     final color = tx.status == 'failed'
         ? ObsidianColors.textMuted
-        : sent
-            ? ObsidianColors.dangerSoft
-            : ObsidianColors.successSoft;
-    final logo = ObsidianLogos.forSymbol(tx.symbol);
+        : unverified
+            ? ObsidianColors.textSec
+            : sent
+                ? ObsidianColors.dangerSoft
+                : ObsidianColors.successSoft;
+    final logo = unverified ? null : ObsidianLogos.forSymbol(tx.symbol);
+    final amountText = Text(
+      '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${activityTokenLabel(tx, unverified: unverified)}',
+      textAlign: TextAlign.end,
+      style: st.number(fontSize: 14, fontWeight: FontWeight.w600, color: color),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -786,7 +795,11 @@ extension _ObsidianHome on _HomeScreenState {
                     height: 16,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: sent ? ObsidianColors.danger : ObsidianColors.success,
+                      color: unverified
+                          ? ObsidianColors.textMuted
+                          : sent
+                              ? ObsidianColors.danger
+                              : ObsidianColors.success,
                       border: Border.all(color: ObsidianColors.ground, width: 1.5),
                     ),
                     child: Icon(
@@ -801,17 +814,27 @@ extension _ObsidianHome on _HomeScreenState {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              sent ? tx.shortTo : tx.shortFrom,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: st.mono(fontSize: 13, color: ObsidianColors.textSec),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  sent ? tx.shortTo : tx.shortFrom,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: st.mono(fontSize: 13, color: ObsidianColors.textSec),
+                ),
+                if (unverified)
+                  Text(
+                    l.t('tx.unverifiedTag'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: st.ui(fontSize: 11, color: ObsidianColors.textMuted),
+                  ),
+              ],
             ),
           ),
-          Text(
-            '${sent ? '−' : '+'}${_obsAmount(tx.amount)} ${tx.symbol}',
-            style: st.number(fontSize: 14, fontWeight: FontWeight.w600, color: color),
-          ),
+          // จำนวน + ที่อยู่สัญญาของโทเค็นไม่รู้จักยาวกว่าปกติ → จำกัดความกว้าง ขึ้นบรรทัดใหม่แทนล้นขอบ
+          if (unverified) Flexible(child: amountText) else amountText,
         ],
       ),
     );

@@ -196,6 +196,41 @@ int? nativeChainForSymbol(String symbol) => switch (symbol.toUpperCase()) {
       _ => null,
     };
 
+/// สัญญาโทเค็นนี้เป็นตัวที่แอปรู้จักไหม (pure — ทุกหน้าที่โชว์แถวโทเค็นใช้ตัวนี้ตัวเดียว)
+///
+/// รู้จัก = เหรียญในตัวแอปของเชนที่รองรับ (knownTokens / autoTokensFor / wrapped native)
+/// หรือโทเค็นที่ผู้ใช้เพิ่มไว้เอง ([userTokens] = WalletProvider.tokens)
+/// ดูที่อยู่สัญญาเท่านั้น ไม่ดูชื่อ — TPIX Chain ไม่มีค่าแก๊ส ใครก็สร้างเหรียญชื่อ "USDT" แล้ว
+/// ยิง Transfer มาหาใครก็ได้ฟรี ถ้าเชื่อชื่อ จะขึ้นว่า "ได้รับ 50,000 USDT" ทั้งที่ไม่มีค่าอะไรเลย
+/// TxRecord ไม่ได้เก็บ chainId → เทียบที่อยู่กับทุกเชน (สัญญาคนละเชนที่อยู่ชนกันได้ยากมาก
+/// ต้องใช้กุญแจ + nonce ของผู้สร้างตัวจริง)
+bool isKnownTokenAddress(String address, {Iterable<TokenInfo> userTokens = const []}) {
+  final a = address.toLowerCase();
+  bool same(String? b) => b != null && b.toLowerCase() == a;
+  for (final c in ChainConfig.all) {
+    if (same(c.wrappedNativeAddress)) return true;
+    if (c.knownTokens.any((t) => same(t.address))) return true;
+    if (ChainConfig.autoTokensFor(c.chainId).any((t) => same(t.address))) return true;
+  }
+  return userTokens.any((t) => same(t.contractAddress));
+}
+
+/// แถวโทเค็นที่แอปไม่รู้จัก — เหรียญหลัก (tokenAddress == null) ไม่นับ
+bool isUnverifiedTokenTx(TxRecord tx, {Iterable<TokenInfo> userTokens = const []}) {
+  final a = tx.tokenAddress;
+  return a != null && !isKnownTokenAddress(a, userTokens: userTokens);
+}
+
+/// ชื่อเหรียญที่จะโชว์ในแถว: ตัวไม่รู้จักต่อท้ายที่อยู่สัญญาแบบย่อ (ชื่อซ้ำกันได้ ที่อยู่ซ้ำไม่ได้)
+/// "USDT (0x9aF1…03bC)" — สัญลักษณ์ยาวเกิน 12 ตัวถูกตัด เพื่อให้ที่อยู่สัญญาไม่หลุดขอบจอ
+String activityTokenLabel(TxRecord tx, {required bool unverified}) {
+  final a = tx.tokenAddress;
+  if (!unverified || a == null) return tx.symbol;
+  final runes = tx.symbol.runes;
+  final sym = runes.length > 12 ? '${String.fromCharCodes(runes.take(12))}…' : tx.symbol;
+  return '$sym (${activityShortAddress(a)})';
+}
+
 /// เวลาของธุรกรรม (บล็อก > เวลาที่บันทึกในเครื่อง) เป็นเวลาท้องถิ่น
 DateTime activityTime(TxRecord tx) {
   if (tx.timestamp != null) {

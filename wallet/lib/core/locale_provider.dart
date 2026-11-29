@@ -339,6 +339,8 @@ class LocaleProvider extends ChangeNotifier {
       'tx.copyHash': 'คัดลอก TX Hash',
       'tx.hashCopied': 'คัดลอก TX Hash แล้ว!',
       'tx.viewExplorer': 'ดูใน Explorer',
+      'tx.unverifiedTag': 'โทเค็นที่แอปไม่รู้จัก',
+      'tx.unverifiedNote': 'โทเค็นที่แอปไม่รู้จัก — ชื่อเหรียญตั้งเลียนแบบกันได้ ใครก็สร้างเหรียญชื่อ USDT หรือ TPIX แล้วส่งมาให้ได้ฟรี อย่าถือว่านี่คือเงินที่ได้รับจริง ให้ดูที่อยู่สัญญาก่อนทุกครั้ง',
 
       // Identity / Recovery
       'identity.title': 'การปกป้องตัวตน',
@@ -1426,6 +1428,8 @@ class LocaleProvider extends ChangeNotifier {
       'tx.copyHash': 'Copy TX Hash',
       'tx.hashCopied': 'TX Hash copied!',
       'tx.viewExplorer': 'View in Explorer',
+      'tx.unverifiedTag': 'Unverified token',
+      'tx.unverifiedNote': "A token the app doesn't know — anyone can give a coin the same name, such as USDT or TPIX, and send it to you for free. Don't treat this as a real payment; check the contract address first.",
 
       // Identity / Recovery
       'identity.title': 'Identity Protection',

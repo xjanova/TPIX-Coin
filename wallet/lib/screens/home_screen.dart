@@ -48,6 +48,7 @@ import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/tx_record.dart';
 import '../services/identity_service.dart';
+import '../utils/activity_feed.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../utils/eip681.dart';
 
@@ -1585,9 +1586,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           const SizedBox(height: TpixGap.md),
           ...recent.map((tx) {
             final isSent = tx.direction == 'sent';
-            final color = isSent ? AppTheme.danger : AppTheme.success;
+            // โทเค็นที่แอปไม่รู้จัก: สีกลาง ๆ ไม่ใช่เขียว "ได้รับ" — ชื่อเหรียญปลอมได้
+            final unverified = isUnverifiedTokenTx(tx, userTokens: wallet.tokens);
+            final color = unverified ? AppTheme.textSecondary : isSent ? AppTheme.danger : AppTheme.success;
             final icon = isSent ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded;
             final sign = isSent ? '-' : '+';
+            final amountText = Text(
+              '$sign${tx.amount.toStringAsFixed(2)} ${activityTokenLabel(tx, unverified: unverified)}',
+              textAlign: TextAlign.end,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
+            );
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
@@ -1629,15 +1637,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                   const SizedBox(width: TpixGap.md),
                   Expanded(
-                    child: Text(
-                      isSent ? tx.shortTo : tx.shortFrom,
-                      style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary, fontFamily: 'monospace'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isSent ? tx.shortTo : tx.shortFrom,
+                          style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary, fontFamily: 'monospace'),
+                        ),
+                        if (unverified)
+                          Text(
+                            l.t('tx.unverifiedTag'),
+                            style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontStyle: FontStyle.italic),
+                          ),
+                      ],
                     ),
                   ),
-                  Text(
-                    '$sign${tx.amount.toStringAsFixed(2)} ${tx.symbol}',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: color),
-                  ),
+                  // จำนวน + ที่อยู่สัญญาของโทเค็นไม่รู้จักยาวกว่าปกติ → จำกัดความกว้าง ขึ้นบรรทัดใหม่แทนล้นขอบ
+                  if (unverified) Flexible(child: amountText) else amountText,
                 ],
               ),
             );
