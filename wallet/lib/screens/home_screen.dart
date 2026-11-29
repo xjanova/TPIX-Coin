@@ -1063,14 +1063,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ],
                 ),
-                const SizedBox(height: TpixGap.sm),
-                Text(
-                  // ไม่รู้ราคาหรือยอด = ไม่เดามูลค่า
-                  wallet.portfolioValueUSD != null
-                      ? '≈ \$${wallet.portfolioValueUSD!.toStringAsFixed(2)} USD'
-                      : '≈ — USD',
-                  style: TextStyle(fontSize: 14, color: c.textMuted),
-                ),
+                const SizedBox(height: TpixGap.md),
+                // มูลค่าเหรียญทั้งกระเป๋า (ทุกเชน) เป็นสกุลเงินที่ตั้งไว้ — ป้ายบอกชัด + ตัวเลขใหญ่
+                // ไม่รู้ราคาหรือยอด = "—" ไม่เดามูลค่า · รู้ไม่ครบทุกเชน = "≥"
+                Text(l.t('obs.walletValue'), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.textMuted)),
+                const SizedBox(height: 2),
+                Builder(builder: (_) {
+                  final whole = wallet.walletValueUsd;
+                  final fiat = whole == null ? null : wallet.toFiat(whole.usd);
+                  return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      fiat == null ? '—' : '${whole!.complete ? '≈' : '≥'} ${wallet.formatFiat(fiat)}',
+                      maxLines: 1,
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: Colors.white, height: 1.1),
+                    ),
+                  );
+                }),
                 // ดึงยอดรอบล่าสุดไม่สำเร็จ — บอกตรงๆ ว่าเป็นยอดเก่า / ยังไม่มียอด
                 // (ไม่โชว์ระหว่างโหลดครั้งแรก กันข้อความกะพริบ — รอให้ล้มจริงก่อน)
                 if (wallet.isBalanceStale)

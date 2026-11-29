@@ -344,8 +344,15 @@ extension _ObsidianHome on _HomeScreenState {
     Color? subColor;
 
     // มูลค่ารวมบนเชนนี้ (เหรียญหลัก + โทเค็นที่รู้ราคา) เป็นสกุลเงินที่ตั้งไว้ (ค่าเริ่มต้นบาท)
+    // บรรทัดเล็กใต้ยอด — ขึ้นต้นว่า "เชนนี้" ไม่ให้สับสนกับมูลค่าทั้งกระเป๋าตัวใหญ่ด้านล่าง
     final total = wallet.toFiat(wallet.chainValueUsd(chain.chainId));
-    final totalText = total == null ? null : '≈ ${wallet.formatFiat(total)}';
+    final totalText = total == null ? null : '${l.t('obs.onThisChain')} ≈ ${wallet.formatFiat(total)}';
+
+    // มูลค่าเหรียญทั้งกระเป๋า (ทุกเชน) — ยังรู้ไม่ครบทุกเชน = "≥" (อย่างน้อยเท่านี้) ไม่ใช่ "≈"
+    final whole = wallet.walletValueUsd;
+    final wholeFiat = whole == null ? null : wallet.toFiat(whole.usd);
+    final wholeText =
+        wholeFiat == null ? null : '${whole!.complete ? '≈' : '≥'} ${wallet.formatFiat(wholeFiat)}';
 
     if (chain.chainId == TpixChain.chainId) {
       amount = wallet.hasBalance ? _obsAmount(wallet.balance) : '—';
@@ -381,6 +388,8 @@ extension _ObsidianHome on _HomeScreenState {
       unit: chain.symbol,
       subline: sub,
       sublineColor: subColor,
+      walletValueLabel: l.t('obs.walletValue'),
+      walletValue: wholeText,
       address: _obsShortAddress(wallet.address),
       gasText: chain.isGasless
           ? l.t('obs.gasFree')

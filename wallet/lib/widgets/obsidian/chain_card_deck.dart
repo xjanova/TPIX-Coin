@@ -48,6 +48,11 @@ class ChainCardData {
   final String? subline;
   final Color? sublineColor;
 
+  /// ป้าย + มูลค่าเหรียญทั้งกระเป๋า (ทุกเชน) เป็นสกุลเงินที่ตั้งไว้ — ตัวใหญ่ใต้ยอด
+  /// [walletValue] null = ยังไม่รู้มูลค่า (โชว์ "—")
+  final String walletValueLabel;
+  final String? walletValue;
+
   /// ที่อยู่ย่อ (0xD2eA…67d7)
   final String address;
 
@@ -64,6 +69,8 @@ class ChainCardData {
     required this.gasText,
     this.subline,
     this.sublineColor,
+    this.walletValueLabel = '',
+    this.walletValue,
   });
 }
 
@@ -559,6 +566,36 @@ class _ChainCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: st.ui(fontSize: 12.5, color: data.sublineColor ?? ObsidianColors.chrome, height: 1.3),
           ),
+          // มูลค่าเหรียญทั้งกระเป๋า — ป้ายบอกชัด + ตัวเลขใหญ่ (ทุกบัตรเห็นยอดเดียวกัน)
+          if (data.walletValueLabel.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              data.walletValueLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: st.ui(fontSize: 11.5, fontWeight: FontWeight.w600, color: ObsidianColors.chrome, height: 1.2),
+            ),
+            const SizedBox(height: 2),
+            SizedBox(
+              height: 26,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  data.walletValue ?? '—',
+                  maxLines: 1,
+                  style: st.number(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4,
+                    height: 1,
+                    color: ObsidianColors.text,
+                    shadows: const [Shadow(color: Color(0x99000000), offset: Offset(0, 3), blurRadius: 10)],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

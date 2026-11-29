@@ -1035,6 +1035,8 @@ class LocaleProvider extends ChangeNotifier {
 
       // Home — ธีม Obsidian
       'obs.balanceOnChain': 'ยอดบนเชนนี้',
+      'obs.walletValue': 'มูลค่าเหรียญทั้งกระเป๋า',
+      'obs.onThisChain': 'เชนนี้',
       'obs.assetsOn': 'สินทรัพย์บน {chain}',
       'obs.addToken': 'เพิ่มโทเค็น',
       'obs.gasFree': 'ค่าแก๊ส 0 · 2 วิ/บล็อก',
@@ -2053,6 +2055,8 @@ class LocaleProvider extends ChangeNotifier {
 
       // Home — Obsidian theme
       'obs.balanceOnChain': 'Balance on this chain',
+      'obs.walletValue': 'Total value of all coins in this wallet',
+      'obs.onThisChain': 'This chain',
       'obs.assetsOn': 'Assets on {chain}',
       'obs.addToken': 'Add token',
       'obs.gasFree': 'Gas 0 · 2s blocks',

@@ -241,6 +241,7 @@ class WalletProvider extends ChangeNotifier {
   double? nativeValueUsd(int chainId) {
     if (chainId == ChainConfig.tpix.chainId) return portfolioValueUSD;
     final bal = _chainBalances[chainId];
+    if (bal == BigInt.zero) return 0; // ไม่มีเหรียญ = 0 จริง ไม่ต้องรู้ราคา
     final price = FiatService.nativeUsd(ChainConfig.byId(chainId).symbol);
     if (bal == null || price == null) return null;
     return getChainBalance(chainId) * price;
@@ -258,6 +259,22 @@ class WalletProvider extends ChangeNotifier {
       total += tokenValueUsd(t) ?? 0;
     }
     return total;
+  }
+
+  /// มูลค่ารวม USD ของเหรียญทั้งกระเป๋า (ทุกเชน: เหรียญหลัก + โทเค็นที่รู้ราคา)
+  /// complete=false = มีเชนที่ยังไม่รู้มูลค่า (ยอด/ราคายังไม่มา) → ยอดจริงอย่างน้อยเท่านี้
+  /// ยังไม่รู้สักเชน = null (ไม่โชว์ 0 หลอก)
+  ({double usd, bool complete})? get walletValueUsd {
+    var sum = 0.0;
+    var known = 0;
+    for (final c in ChainConfig.all) {
+      final v = chainValueUsd(c.chainId);
+      if (v == null) continue;
+      sum += v;
+      known++;
+    }
+    if (known == 0) return null;
+    return (usd: sum, complete: known == ChainConfig.all.length);
   }
 
   /// ยอดย่อสำหรับแสดงผล — ยังไม่เคยดึงสำเร็จ = "—" (ไม่ใช่ 0 ที่ทำให้ตกใจ)
