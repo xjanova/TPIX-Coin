@@ -9,6 +9,10 @@ import UIKit
   private var appInactive = false
   private var secureScreenChannel: FlutterMethodChannel?
   private var privacyCover: UIView?
+  // ข้อความใต้รูปกุญแจ ตามภาษาในแอป (ส่งมากับ setSecure) — โชว์เฉพาะตอนจอถูกอัด/มิเรอร์
+  // ไม่มีข้อความ คนที่มิเรอร์จอขึ้นทีวีอยู่จะเห็นแค่จอดำ แล้วนึกว่าแอปค้าง
+  private var captureMessage: String?
+  private weak var captureLabel: UILabel?
 
   override func application(
     _ application: UIApplication,
@@ -44,6 +48,10 @@ import UIKit
       }
       let args = call.arguments as? [String: Any]
       self.secureScreenOn = (args?["enabled"] as? Bool) ?? false
+      if let message = args?["captureMessage"] as? String, !message.isEmpty {
+        self.captureMessage = message
+        self.captureLabel?.text = message
+      }
       self.updatePrivacyCover()
       result(nil)
     }
@@ -71,6 +79,8 @@ import UIKit
   private func updatePrivacyCover() {
     if secureScreenOn && (appInactive || UIScreen.main.isCaptured) {
       showPrivacyCover()
+      // ภาพในตัวสลับแอปมีแค่รูปกุญแจ · ข้อความขึ้นเฉพาะตอนจอถูกอัด/มิเรอร์
+      captureLabel?.isHidden = !UIScreen.main.isCaptured
     } else {
       hidePrivacyCover()
     }
@@ -92,6 +102,19 @@ import UIKit
     lock.center = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
     lock.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
     cover.addSubview(lock)
+    if let message = captureMessage {
+      let label = UILabel(frame: CGRect(
+        x: 32, y: lock.frame.maxY + 16, width: cover.bounds.width - 64, height: 88))
+      label.text = message
+      label.textColor = UIColor(white: 1, alpha: 0.7)
+      label.font = UIFont.systemFont(ofSize: 15)
+      label.textAlignment = .center
+      label.numberOfLines = 0
+      label.autoresizingMask = [.flexibleWidth, .flexibleTopMargin, .flexibleBottomMargin]
+      label.isHidden = true
+      cover.addSubview(label)
+      captureLabel = label
+    }
     window.addSubview(cover)
     privacyCover = cover
   }
