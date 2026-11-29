@@ -229,14 +229,14 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     _query = text.trim();
   }
 
-  /// วางที่อยู่จากคลิปบอร์ดแล้วค้นหาทันที
+  /// วางที่อยู่จากคลิปบอร์ดแล้วค้นหาทันที — ลิงก์ ethereum:0x…@56 อ่านแบบเดียวกับตอนสแกน
+  /// (เดิมวางลิงก์แล้วขึ้นว่าที่อยู่ผิด ทั้งที่สแกน QR เดียวกันได้)
   Future<void> _pasteFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
-    if (data?.text != null) {
-      _setInput(data!.text!.trim());
-      _search();
-    }
+    final text = data?.text?.trim();
+    if (text == null || text.isEmpty) return;
+    _applyAddressText(text);
   }
 
   void _scanQR() {
@@ -246,37 +246,38 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
         builder: (_) => QRScannerScreen(
           titleKey: 'import.scanQR',
           onScanned: (value) {
-            // Parse address from QR (could be ethereum: URI)
-            final addr = WalletService.parseAddressFromQR(value) ?? value.trim();
-            final qrChain = AddTokenScreen.chainFromQr(value);
             Navigator.pop(context);
             if (!mounted) return;
-            // QR ระบุเชนที่แอปไม่รองรับ → บอกตรง ๆ ไม่แอบค้นที่อยู่นี้บนเชนที่เลือกอยู่
-            if (AddTokenScreen.qrChainId(value) != null && qrChain == null) {
-              _setInput(addr);
-              setState(() {
-                _searchSeq++;
-                _searchedInput = null;
-                _isLoading = false;
-                _clearResult();
-                _errorMsg = context.read<LocaleProvider>().t('token.qrChainUnsupported');
-              });
-              return;
-            }
-            if (qrChain != null && qrChain != _chainId) {
-              setState(() {
-                _chainId = qrChain;
-                _searchSeq++;
-                _searchedInput = null;
-                _clearResult();
-              });
-            }
-            _setInput(addr);
-            _search();
+            _applyAddressText(value);
           },
         ),
       ),
     );
+  }
+
+  /// ข้อความจาก QR หรือคลิปบอร์ด: ที่อยู่ตรง ๆ / ชื่อเหรียญ / ลิงก์ EIP-681 (ethereum:[pay-]0x…[@เชน])
+  /// ลิงก์ระบุเชน → สลับไปเชนนั้นก่อนค้น
+  void _applyAddressText(String value) {
+    final addr = WalletService.parseAddressFromQR(value) ?? value.trim();
+    final qrChain = AddTokenScreen.chainFromQr(value);
+    // ลิงก์ระบุเชนที่แอปไม่รองรับ → บอกตรง ๆ ไม่แอบค้นที่อยู่นี้บนเชนที่เลือกอยู่
+    final unsupported = AddTokenScreen.qrChainId(value) != null && qrChain == null;
+    final int? newChain = qrChain != null && qrChain != _chainId ? qrChain : null;
+    // _setInput ไม่ผ่าน onChanged ของช่องกรอก → ล้างผล/การค้นที่ค้างของข้อความเดิมเองตรงนี้
+    // (ไม่งั้นผลของที่อยู่เก่าที่มาช้าโชว์ทับข้อความใหม่ วงหมุนค้าง · รายการด้านล่างไม่กรองตามชื่อที่วาง)
+    final otherInput = _searchedInput != null && addr.toLowerCase() != _searchedInput;
+    _setInput(addr);
+    setState(() {
+      if (unsupported || newChain != null || otherInput) {
+        if (newChain != null) _chainId = newChain;
+        _searchSeq++;
+        _searchedInput = null;
+        _isLoading = false;
+        _clearResult();
+      }
+      if (unsupported) _errorMsg = context.read<LocaleProvider>().t('token.qrChainUnsupported');
+    });
+    if (!unsupported) unawaited(_search());
   }
 
   Future<void> _search() async {
@@ -289,7 +290,9 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     if (!WalletService.isValidAddress(input)) {
       // พิมพ์ชื่อ/สัญลักษณ์ → ค้นในรายการด้านล่าง ไม่ใช่ข้อผิดพลาด
       // (ไม่เจอ = รายการบอกว่าไม่พบ · รายการโหลดไม่ได้ = กล่องสถานะบอกเหตุผล)
-      if (!input.toLowerCase().startsWith('0x')) {
+      // ข้อความที่ขึ้นต้น ethereum: แต่อ่านที่อยู่ไม่ออก = ที่อยู่ผิด ต้องบอก (เดิมเงียบ ไม่มีข้อความ)
+      final lower = input.toLowerCase();
+      if (!lower.startsWith('0x') && !lower.startsWith('ethereum:')) {
         // เจอตัวเดียว (หรือสัญลักษณ์ตรงตัวเดียว) → เปิดตัวนั้นให้เลย ผู้ใช้ไม่ต้องไปหาที่อยู่เอง
         final pick = _singleMatch(input);
         if (pick != null) {
@@ -308,6 +311,8 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
 
     final seq = ++_searchSeq;
     final slot = wallet.activeSlot;
+    // อ่านที่อยู่คู่กับช่องตั้งแต่ก่อน await — สลับกระเป๋าระหว่างรอ ห้ามเอายอดใบใหม่มาโชว์บนผลของใบเก่า
+    final walletAddress = wallet.address;
     final chainId = _chainId;
     final onTpix = _onTpix;
     _searchedInput = input.toLowerCase();
@@ -319,7 +324,19 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
           ? TokenTrustService.verifiedFor(input, wallet.tokenList)
           : TokenTrustService.acceptedFor(chainId, input, _publicList);
     });
-    bool stale() => !mounted || seq != _searchSeq;
+    // สลับกระเป๋าระหว่างค้น = ผลเป็นของใบเก่า → ทิ้ง และปิดสถานะโหลดเอง (ไม่งั้นวงหมุนค้าง
+    // เพราะทั้ง fail และผลสำเร็จถูกข้ามหมด) · ค้นใหม่ได้ทันที
+    bool stale() {
+      if (!mounted || seq != _searchSeq) return true;
+      if (wallet.activeSlot == slot) return false;
+      _searchSeq++;
+      setState(() {
+        _isLoading = false;
+        _prefill = null;
+        _searchedInput = null;
+      });
+      return true;
+    }
 
     void fail(String key) {
       if (stale()) return;
@@ -359,9 +376,8 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
 
     // Fetch balance (ดึงไม่ได้ = ไม่โชว์ ไม่ใช่ 0)
     double? bal;
-    final address = wallet.address;
-    if (address != null) {
-      bal = await TokenService.getFormattedBalance(token.contractAddress, address, token.decimals, chainId: chainId);
+    if (walletAddress != null) {
+      bal = await TokenService.getFormattedBalance(token.contractAddress, walletAddress, token.decimals, chainId: chainId);
     }
     if (stale()) return;
     setState(() {

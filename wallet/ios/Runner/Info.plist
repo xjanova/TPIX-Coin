@@ -40,6 +40,13 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- iOS ปิดแอปทันทีถ้าขอใช้กล้อง/Face ID โดยไม่มีคำอธิบาย และ geolocator ขอสิทธิ์ตำแหน่งไม่ได้ -->
+	<key>NSCameraUsageDescription</key>
+	<string>Scan QR codes for wallet addresses, payments and dApp connections. / สแกน QR ที่อยู่กระเป๋า การชำระเงิน และการเชื่อม dApp</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock your wallet and confirm transactions with Face ID. / ปลดล็อกกระเป๋าและยืนยันธุรกรรมด้วย Face ID</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Pick your local currency on first launch and check your identity recovery location. Coordinates stay on this device. / เลือกสกุลเงินของประเทศคุณตอนเปิดแอปครั้งแรก และใช้ยืนยันตัวตนตอนกู้กระเป๋า พิกัดไม่ออกจากเครื่อง</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

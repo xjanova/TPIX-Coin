@@ -1229,13 +1229,13 @@ class WalletService {
   /// Parse and sanitize ethereum: URI or plain address from QR code
   static String? parseAddressFromQR(String raw) {
     String address = raw.trim();
-    if (address.startsWith('ethereum:')) {
+    if (address.toLowerCase().startsWith('ethereum:')) {
       address = address.substring('ethereum:'.length);
-      // Remove chain ID (@4289) and query params (?value=...)
-      final atIdx = address.indexOf('@');
-      if (atIdx != -1) address = address.substring(0, atIdx);
-      final qIdx = address.indexOf('?');
-      if (qIdx != -1) address = address.substring(0, qIdx);
+      // EIP-681 ยอมให้มี pay- นำหน้า — ไม่ตัดออก = QR ร้านแบบนี้อ่านที่อยู่ไม่ออก
+      if (address.toLowerCase().startsWith('pay-')) address = address.substring(4);
+      // ตัดส่วนท้าย: @chainId, /transfer (เรียกฟังก์ชัน), ?value=...
+      final end = address.indexOf(RegExp(r'[@/?]'));
+      if (end != -1) address = address.substring(0, end);
     }
     // Strict regex validation
     if (RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(address)) {

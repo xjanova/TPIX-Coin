@@ -73,6 +73,8 @@ class FiatAutoDetect {
       if (FiatService.hasSavedChoice) return null;
       await prefs.setBool(_prefsDone, true);
       if (code == null) return null; // ไม่รู้ประเทศเลย → คงบาท (ยังเปลี่ยนเองได้ในตั้งค่า)
+      // เช็คซ้ำติดกับตอนเขียน — ผู้ใช้อาจเลือกเองระหว่าง await ด้านบน
+      if (FiatService.hasSavedChoice) return null;
       await FiatService.setCurrency(code);
       return code;
     } catch (e) {

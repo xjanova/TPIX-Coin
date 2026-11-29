@@ -241,7 +241,10 @@ class WalletProvider extends ChangeNotifier {
 
   /// มูลค่า USD ของเหรียญหลักบนเชนนั้น — null เมื่อไม่รู้ยอดหรือไม่รู้ราคา
   double? nativeValueUsd(int chainId) {
-    if (chainId == ChainConfig.tpix.chainId) return portfolioValueUSD;
+    if (chainId == ChainConfig.tpix.chainId) {
+      // ยอด TPIX เป็น 0 = มูลค่า 0 จริง ไม่ต้องรอราคา (ไม่งั้นยอดรวมทั้งกระเป๋าติด "≥" ตลอด)
+      return _balanceWei == BigInt.zero ? 0 : portfolioValueUSD;
+    }
     final bal = _chainBalances[chainId];
     if (bal == BigInt.zero) return 0; // ไม่มีเหรียญ = 0 จริง ไม่ต้องรู้ราคา
     final price = FiatService.nativeUsd(ChainConfig.byId(chainId).symbol);
