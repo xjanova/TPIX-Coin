@@ -656,6 +656,26 @@ class WalletProvider extends ChangeNotifier {
     );
   }
 
+  /// ค่าธรรมเนียมสูงสุดก่อนยืนยันคำขอจากเว็บ/แอปอื่น (WalletConnect / sign-tx) — ดู [WalletService.quoteEvmFee]
+  Future<({BigInt gasPrice, int gas, bool affordable})> quoteEvmFee({
+    required String rpcUrl,
+    required int chainId,
+    required String from,
+    required String toAddress,
+    BigInt? value,
+    Uint8List? data,
+    int? maxGas,
+  }) =>
+      _walletService.quoteEvmFee(
+        rpcUrl: rpcUrl,
+        chainId: chainId,
+        from: from,
+        toAddress: toAddress,
+        value: value,
+        data: data,
+        maxGas: maxGas,
+      );
+
   /// Check transaction status on any EVM chain
   Future<String?> checkEvmTxStatus(String rpcUrl, String txHash) async {
     return _walletService.checkEvmTxStatus(rpcUrl, txHash);

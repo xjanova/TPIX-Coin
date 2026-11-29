@@ -8,6 +8,7 @@ import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
+import 'package:tpix_wallet/services/tx_decoder.dart' show TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
@@ -104,6 +105,13 @@ class WalletConnectService extends ChangeNotifier {
   /// (เดิมช่องเดียว: คำขอที่สองทับตัวแรก เว็บรอคำตอบตัวแรกไปตลอดกาล)
   final List<SessionProposalEvent> _proposals = [];
   final List<SessionRequestEvent> _requests = [];
+
+  /// ค่าธรรมเนียมที่ประเมินไว้ของคำขอส่งธุรกรรม (id → กระเป๋าที่ใช้ประเมิน + เวลา + ผล) — ดู [pendingFeeQuote]
+  final Map<int, ({String from, DateTime at, Future<TxFeeQuote> quote})> _feeQuotes = {};
+
+  /// ผลประเมินเก่ากว่านี้ = ประเมินใหม่ตอนการ์ดวาดรอบถัดไป (ราคาแก๊ส / ยอดเปลี่ยนได้ระหว่างผู้ใช้อ่าน)
+  /// ตอนส่งจริงยังเช็กยอดด้วยราคาล่าสุดอีกชั้น (WalletService._signAndSend)
+  static const _feeQuoteTtl = Duration(seconds: 60);
 
   /// id คำขอที่รับเข้ามาแล้ว — SDK กับการกวาดคลังคำขอค้างส่งตัวเดียวกันซ้ำได้
   final LinkedHashSet<int> _seenRequestIds = LinkedHashSet<int>();
@@ -524,6 +532,7 @@ class WalletConnectService extends ChangeNotifier {
       params: event.params,
       supportedChainIds: _supportedChainIds,
       activeAddress: _walletProvider?.address,
+      chainId: event.chainId,
     );
     switch (intake) {
       case WcAutoOk(:final chainChanged):
@@ -757,19 +766,13 @@ class WalletConnectService extends ChangeNotifier {
   //  Method Handlers
   // ================================================================
 
-  /// eth_sendTransaction: params = [{ from, to, value, data, gas, gasPrice }]
+  /// eth_sendTransaction: params = [{ from, to, value, data | input, gas }]
+  /// ราคาแก๊สใช้ของโหนดเสมอ — ไม่ใช้ gasPrice ที่เว็บส่งมา (เว็บตั้งราคาสูงลิ่วเผาเงินผู้ใช้ได้
+  /// และค่าธรรมเนียมบนการ์ดคิดจากราคาของโหนด) · gas ของเว็บใช้เฉพาะที่อยู่ในช่วงที่รับได้ ([WcTxParams])
   Future<String> _handleSendTransaction(dynamic params, String chainId, WalletProvider wallet) async {
-    final List<dynamic> paramList = params is List ? params : [params];
-    if (paramList.isEmpty || paramList[0] is! Map) throw const _WcRequestError(-32602, 'Invalid params');
-
-    final tx = Map<String, dynamic>.from(paramList[0] as Map);
-    final to = tx['to'];
-    if (to is! String) throw const _WcRequestError(-32602, 'Invalid params');
-    final valueHex = tx['value'] as String? ?? '0x0';
-    final dataHex = tx['data'] as String?;
-    final gasHex = tx['gas'] as String?;
-    final gasPriceHex = tx['gasPrice'] as String?;
-    final from = tx['from'] as String?;
+    // อ่านด้วยตัวเดียวกับการ์ด — ส่งเฉพาะไบต์ที่ผู้ใช้เห็น
+    final tx = WcTxParams.parse(params);
+    if (tx == null) throw const _WcRequestError(-32602, 'Invalid params');
 
     // Parse chain ID from WC namespace (eip155:4289 → 4289) — เชนที่แอปไม่รู้จัก ห้ามตกไปใช้ TPIX แทน
     final chainIdNum = int.tryParse(chainId.split(':').last);
@@ -778,35 +781,17 @@ class WalletConnectService extends ChangeNotifier {
     }
     final chain = ChainConfig.byId(chainIdNum);
 
-    final value = _hexQuantity(valueHex);
-
-    Uint8List? data;
-    if (dataHex != null && dataHex != '0x' && dataHex.length > 2) {
-      data = _hexToBytes(dataHex.startsWith('0x') ? dataHex.substring(2) : dataHex);
-    }
-
-    int? maxGas;
-    if (gasHex != null) {
-      maxGas = _hexQuantity(gasHex).toInt();
-    }
-
-    BigInt? gasPrice;
-    if (chain.isGasless) {
-      gasPrice = BigInt.zero;
-    } else if (gasPriceHex != null) {
-      gasPrice = _hexQuantity(gasPriceHex);
-    }
-
     return wallet.sendEvmTransaction(
       rpcUrl: chain.rpcUrl,
       chainId: chainIdNum,
-      toAddress: to,
-      value: value,
-      data: data,
-      maxGas: maxGas,
-      gasPrice: gasPrice,
+      toAddress: tx.to,
+      value: tx.value,
+      data: tx.data.isEmpty ? null : tx.data,
+      maxGas: tx.gas,
+      // เชนไม่มีค่าแก๊ส = 0 · เชนอื่น null = ราคาของโหนดตอนส่ง
+      gasPrice: chain.isGasless ? BigInt.zero : null,
       // เว็บระบุ from มา = ต้องเป็นใบนี้ตอนเซ็นจริง (สลับกระเป๋าระหว่างส่ง → WalletChangedException)
-      expectedFrom: from,
+      expectedFrom: tx.from,
     );
   }
 
@@ -879,11 +864,58 @@ class WalletConnectService extends ChangeNotifier {
   //  Helpers
   // ================================================================
 
-  /// สิ่งที่โชว์บนการ์ดคำขอตัวหน้าสุดของคิว
+  /// สิ่งที่โชว์บนการ์ดคำขอตัวหน้าสุดของคิว — ส่งธุรกรรม = อ่าน calldata ว่าทำอะไรจริง (กระเป๋าที่เปิดอยู่เป็นผู้เซ็น)
   WcRequestView? get pendingRequestView {
     final request = pendingRequest;
     if (request == null) return null;
-    return WcRequestView.build(method: request.method, params: request.params, chainId: request.chainId);
+    final wallet = _walletProvider;
+    return WcRequestView.build(
+      method: request.method,
+      params: request.params,
+      chainId: request.chainId,
+      userTokens: wallet?.tokens ?? const [],
+      signer: wallet?.address,
+    );
+  }
+
+  /// ค่าธรรมเนียมสูงสุดของคำขอส่งธุรกรรมตัวหน้าสุด — ประเมินครั้งเดียวต่อคำขอต่อกระเป๋า (ใหม่เมื่อเก่ากว่า [_feeQuoteTtl])
+  /// (การ์ดวาดใหม่บ่อย ห้ามยิง RPC ทุกรอบ) · null = ไม่ใช่คำขอส่งธุรกรรม / ไม่มีกระเป๋าเปิดอยู่
+  Future<TxFeeQuote>? get pendingFeeQuote {
+    final request = pendingRequest;
+    final wallet = _walletProvider;
+    final from = wallet?.address;
+    if (request == null || request.method != 'eth_sendTransaction' || wallet == null || from == null) return null;
+    _feeQuotes.removeWhere((id, _) => !_requests.any((r) => r.id == id));
+    final now = _clock();
+    final cached = _feeQuotes[request.id];
+    if (cached != null && cached.from == from.toLowerCase() && now.difference(cached.at) < _feeQuoteTtl) {
+      return cached.quote;
+    }
+    final quote = _quoteFee(request, wallet, from);
+    _feeQuotes[request.id] = (from: from.toLowerCase(), at: now, quote: quote);
+    return quote;
+  }
+
+  Future<TxFeeQuote> _quoteFee(SessionRequestEvent request, WalletProvider wallet, String from) {
+    final chainId = int.tryParse(request.chainId.split(':').last);
+    final tx = WcTxParams.parse(request.params);
+    if (chainId == null || tx == null || !_supportedChainIds.contains(chainId)) {
+      return Future.value(const TxFeeQuote(TxFeeState.unknown));
+    }
+    final chain = ChainConfig.byId(chainId);
+    // ประเมินแบบเดียวกับที่ _handleSendTransaction จะส่ง (gas ของเว็บถ้าอยู่ในช่วง · ราคาของโหนด)
+    return TxFeeQuote.fetch(
+      () => wallet.quoteEvmFee(
+        rpcUrl: chain.rpcUrl,
+        chainId: chainId,
+        from: from,
+        toAddress: tx.to,
+        value: tx.value,
+        data: tx.data.isEmpty ? null : tx.data,
+        maxGas: tx.gas,
+      ),
+      gasless: chain.isGasless,
+    );
   }
 
   /// เว็บเจ้าของคำขอ (ชื่อ / ที่อยู่) — null = ไม่รู้จัก session นั้น
@@ -898,26 +930,6 @@ class WalletConnectService extends ChangeNotifier {
   /// เทสต์: ใส่คำขอเชื่อมต่อเข้าคิวเหมือน SDK ส่งมา (ไม่ต้องมี relay จริง)
   @visibleForTesting
   void debugAddProposal(SessionProposalEvent event) => _handleSessionProposal(event);
-
-  static BigInt _hexQuantity(String raw) {
-    final s = raw.trim().toLowerCase();
-    final digits = s.startsWith('0x') ? s.substring(2) : s;
-    if (digits.isEmpty) return BigInt.zero;
-    final value = BigInt.tryParse(digits, radix: 16);
-    if (value == null) throw const _WcRequestError(-32602, 'Invalid params');
-    return value;
-  }
-
-  Uint8List _hexToBytes(String hex) {
-    if (hex.length.isOdd) throw const _WcRequestError(-32602, 'Invalid params');
-    final result = Uint8List(hex.length ~/ 2);
-    for (var i = 0; i < result.length; i++) {
-      final byte = int.tryParse(hex.substring(i * 2, i * 2 + 2), radix: 16);
-      if (byte == null) throw const _WcRequestError(-32602, 'Invalid params');
-      result[i] = byte;
-    }
-    return result;
-  }
 
   // ================================================================
   //  Cleanup

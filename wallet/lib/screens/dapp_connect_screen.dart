@@ -6,10 +6,14 @@ import 'package:provider/provider.dart';
 import 'package:tpix_wallet/core/locale_provider.dart';
 import 'package:tpix_wallet/core/theme.dart';
 import 'package:tpix_wallet/core/themes/theme_bundle.dart';
+import 'package:tpix_wallet/models/chain_config.dart';
+import 'package:tpix_wallet/services/tx_decoder.dart';
 import 'package:tpix_wallet/services/walletconnect_service.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
+import 'package:tpix_wallet/widgets/bridge_widgets.dart' show BridgeAckTile;
 import 'package:tpix_wallet/widgets/obsidian/obsidian.dart';
 import 'package:tpix_wallet/widgets/qr_scanner_screen.dart';
+import 'package:tpix_wallet/widgets/tx_warnings_box.dart';
 
 // หน้าตาธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
 part 'dapp_connect_obsidian.dart';
@@ -57,6 +61,9 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
 
   /// ปุ่มที่กำลังทำงาน — วงหมุนขึ้นที่ปุ่มนั้น และกดปุ่มอื่นซ้ำไม่ได้
   String? _action;
+
+  /// คำขอส่งธุรกรรมเสี่ยงสูงที่ผู้ใช้ติ๊ก "ตรวจแล้ว" (id|กระเป๋า) — คำขอใหม่ / สลับกระเป๋า ต้องติ๊กใหม่
+  String? _ackedTx;
 
   @override
   void initState() {
@@ -136,6 +143,16 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
 
+  String _ackKey(int requestId, WcRequestView view) => '$requestId|${view.signer?.toLowerCase()}';
+
+  /// ธุรกรรมเสี่ยงสูง (อนุญาตไม่จำกัดให้สัญญาแปลกหน้า / สิทธิ์ NFT ทั้งคอลเลกชัน / สวอปเข้ากระเป๋าอื่น)
+  /// = ปุ่มยืนยันกดได้หลังติ๊ก "ตรวจแล้ว" เท่านั้น
+  bool _needsAck(WcRequestView view) => view.decoded?.risk == TxRisk.danger;
+
+  bool _isAcked(int requestId, WcRequestView view) => _ackedTx == _ackKey(requestId, view);
+
+  void _setAck(String? key) => setState(() => _ackedTx = key);
+
   void _dismissError() => setState(() => _error = null);
 
   // ── ข้อความ (ใช้ร่วมสองธีม) ──
@@ -168,14 +185,46 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
         WcRequestKind.other => view.method,
       };
 
-  String _requestBody(LocaleProvider l, WcRequestView view) {
+  /// สิ่งที่ธุรกรรมทำจริง (อ่านจาก calldata) — null = ไม่ใช่คำขอส่งธุรกรรม / อ่าน params ไม่ได้
+  TxDescription? _txDescription(LocaleProvider l, WcRequestView view) {
+    final decoded = view.decoded;
+    final chain = view.chain;
+    if (decoded == null || chain == null) return null;
+    return TxDecoder.describe(decoded, l.t, chain: chain, signer: view.signer);
+  }
+
+  /// ส่งธุรกรรม: รายละเอียดที่อ่านได้ + ปลายทาง / จำนวน / เครือข่าย / ฟังก์ชันที่เรียก (ไม่ซ่อน data อีกต่อไป)
+  String _requestBody(LocaleProvider l, WcRequestView view, [TxDescription? tx]) {
     if (view.kind != WcRequestKind.sendTransaction) return view.body;
+    final decoded = view.decoded;
+    final data = view.tx?.data;
+    final hasData = data != null && data.isNotEmpty;
+    final label = decoded?.targetName;
     return [
-      '${l.t('wc.to')}: ${view.to ?? '—'}',
+      ...?tx?.details,
+      '${l.t(hasData ? 'txr.contract' : 'wc.to')}: ${view.to ?? '—'}${label == null ? '' : ' ($label)'}',
       '${l.t('wc.value')}: ${view.value ?? '—'}',
       if (view.chainName != null) '${l.t('wc.network')}: ${view.chainName}',
+      if (hasData)
+        '${l.t('txr.function')}: ${decoded?.selector ?? '—'} · ${_fill(l.t('txr.dataBytes'), {'n': '${data.length}'})}',
     ].join('\n');
   }
+
+  /// "ค่าธรรมเนียมเครือข่ายสูงสุด: ≈ 0.000123 BNB" — [fee] ประเมินครั้งเดียวต่อคำขอ (วาดใหม่ไม่ยิง RPC ซ้ำ)
+  Widget _feeLine(
+    LocaleProvider l,
+    Future<TxFeeQuote> fee,
+    ChainConfig chain,
+    Widget Function(String text, bool problem) line,
+  ) =>
+      FutureBuilder<TxFeeQuote>(
+        future: fee,
+        builder: (_, snap) {
+          final quote = snap.data;
+          if (quote == null) return line(l.t('txr.feeEstimating'), false);
+          return line('${l.t('txr.fee')}: ${quote.text(l.t, chain)}', quote.isProblem);
+        },
+      );
 
   /// "คำขอจาก tpix.online" — null = ไม่รู้จัก session นั้น
   String? _requestFrom(LocaleProvider l, WalletConnectService wc) {
@@ -511,13 +560,20 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     final from = _requestFrom(l, wc);
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
+    final tx = _txDescription(l, view);
+    final danger = tx?.risk == TxRisk.danger;
+    final needsAck = _needsAck(view);
+    final acked = _isAcked(request.id, view);
+    final fee = wc.pendingFeeQuote;
+    final chain = view.chain;
+    final warnColor = danger ? AppTheme.danger : AppTheme.warm;
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: c.card,
         borderRadius: BorderRadius.circular(TpixRadius.md),
-        border: Border.all(color: AppTheme.warm.withValues(alpha: 0.3)),
+        border: Border.all(color: warnColor.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -542,6 +598,22 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
             const SizedBox(height: TpixGap.xs),
             Text(from, style: TextStyle(color: c.textSec, fontSize: 12.5)),
           ],
+          // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
+          if (tx != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            Text(l.t('txr.whatItDoes'), style: TextStyle(color: c.textMuted, fontSize: 11.5)),
+            const SizedBox(height: TpixGap.hair),
+            Text(
+              tx.title,
+              key: const ValueKey('wc-tx-action'),
+              style: TextStyle(
+                color: danger ? AppTheme.danger : c.text,
+                fontSize: 15,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
           const SizedBox(height: TpixGap.sm),
           Container(
             width: double.infinity,
@@ -551,16 +623,47 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               borderRadius: BorderRadius.circular(TpixRadius.xs),
             ),
             child: Text(
-              _requestBody(l, view),
+              _requestBody(l, view, tx),
               style: TextStyle(
                 color: c.textSec,
                 fontSize: 12,
                 fontFamily: 'monospace',
               ),
-              maxLines: 10,
-              overflow: TextOverflow.ellipsis,
+              // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็นยาวได้ไม่จำกัด ตัดที่ 10 บรรทัด
+              maxLines: tx == null ? 10 : null,
+              overflow: tx == null ? TextOverflow.ellipsis : null,
             ),
           ),
+          if (tx != null && tx.warnings.isNotEmpty) ...[
+            const SizedBox(height: TpixGap.sm),
+            TxWarningsBox(key: const ValueKey('wc-tx-warnings'), warnings: tx.warnings, danger: danger),
+          ],
+          if (fee != null && chain != null) ...[
+            const SizedBox(height: TpixGap.sm),
+            _feeLine(
+              l,
+              fee,
+              chain,
+              (text, problem) => Text(
+                text,
+                key: const ValueKey('wc-tx-fee'),
+                style: TextStyle(
+                  color: problem ? AppTheme.danger : c.textSec,
+                  fontSize: 12.5,
+                  fontWeight: problem ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ),
+          ],
+          if (needsAck) ...[
+            const SizedBox(height: TpixGap.xs),
+            BridgeAckTile(
+              key: const ValueKey('wc-tx-ack'),
+              value: acked,
+              onChanged: locked ? null : (v) => _setAck(v ? _ackKey(request.id, view) : null),
+              text: l.t('txr.ack'),
+            ),
+          ],
           if (more > 0) ...[
             const SizedBox(height: TpixGap.sm),
             Text(
@@ -586,7 +689,10 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   color: AppTheme.success,
                   filled: true,
                   loading: _action == 'approveRequest',
-                  onTap: locked ? null : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
+                  onTap: locked || (needsAck && !acked)
+                      ? null
+                      : () => _run('approveRequest', () => wc.approveRequest(request.id)),
                 ),
               ),
             ],

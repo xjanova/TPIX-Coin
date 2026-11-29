@@ -1153,6 +1153,28 @@ class WalletService {
     return sent.hash;
   }
 
+  /// ค่าธรรมเนียมเครือข่ายสูงสุดของธุรกรรมที่เว็บ/แอปอื่นขอ — โชว์ก่อนผู้ใช้กดยืนยัน
+  /// คิดแบบเดียวกับตอนส่งจริง ([_signAndSend]): ราคาแก๊สของโหนด × (gas ที่ขอมา หรือที่ประเมิน + 20%)
+  /// ประเมินแก๊สทุกครั้งแม้มี [maxGas] — โหนดบอกได้ก่อนว่าสัญญาจะ revert (โยน RpcException ให้ผู้เรียกเตือน)
+  /// [affordable] = มีเหรียญหลักพอจ่าย มูลค่าที่ส่ง + ค่าแก๊สสูงสุด (เช็กเดียวกับ [_signAndSend])
+  Future<({BigInt gasPrice, int gas, bool affordable})> quoteEvmFee({
+    required String rpcUrl,
+    required int chainId,
+    required String from,
+    required String toAddress,
+    BigInt? value,
+    Uint8List? data,
+    int? maxGas,
+  }) async {
+    final rpc = RpcClient.forUrl(rpcUrl, chainId: chainId);
+    final txValue = value ?? BigInt.zero;
+    final price = await rpc.getGasPrice();
+    final estimate = await _estimateGas(rpc, from: from, to: toAddress, value: txValue, data: data);
+    final gas = maxGas ?? Units.addGasMargin(estimate);
+    final affordable = price == BigInt.zero || await rpc.getBalance(from) >= txValue + price * BigInt.from(gas);
+    return (gasPrice: price, gas: gas, affordable: affordable);
+  }
+
   /// Wait for a transaction to be confirmed on any EVM chain
   /// Returns 'confirmed' or 'failed', or null if still pending / unreachable
   Future<String?> checkEvmTxStatus(String rpcUrl, String txHash) =>

@@ -274,8 +274,14 @@ extension _DAppObsidian on _DAppConnectScreenState {
     final from = _requestFrom(l, wc);
     final more = wc.pendingRequestCount - 1;
     final locked = _locked(wc);
+    final tx = _txDescription(l, view);
+    final danger = tx?.risk == TxRisk.danger;
+    final needsAck = _needsAck(view);
+    final acked = _isAcked(request.id, view);
+    final fee = wc.pendingFeeQuote;
+    final chain = view.chain;
     return ObsidianPanel(
-      surface: ObsidianCards.tinted(ObsidianColors.orange, radius: 22),
+      surface: ObsidianCards.tinted(danger ? ObsidianColors.danger : ObsidianColors.orange, radius: 22),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -296,19 +302,72 @@ extension _DAppObsidian on _DAppConnectScreenState {
             const SizedBox(height: 4),
             Text(from, style: st.ui(fontSize: 12.5, color: ObsidianColors.textSec)),
           ],
+          // สิ่งที่ธุรกรรมทำจริง — อ่านจาก data ไม่ใช่จากที่เว็บบอก (approve ไม่จำกัดต้องไม่ดูเหมือน "ส่ง 0 BNB")
+          if (tx != null) ...[
+            const SizedBox(height: 10),
+            Text(l.t('txr.whatItDoes'), style: st.ui(fontSize: 11.5, color: ObsidianColors.textMuted)),
+            const SizedBox(height: 3),
+            Text(
+              tx.title,
+              key: const ValueKey('wc-tx-action'),
+              style: st.ui(
+                fontSize: 15,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: danger ? ObsidianColors.dangerSoft : ObsidianColors.text,
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           CustomPaint(
             painter: ObsidianSurfacePainter(ObsidianSurface.field.copyWith(radius: 14)),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                _requestBody(l, view),
-                maxLines: 10,
-                overflow: TextOverflow.ellipsis,
+                _requestBody(l, view, tx),
+                // ธุรกรรมโชว์ครบทุกบรรทัด (ที่อยู่ยาวขึ้นบรรทัดใหม่ได้ ห้ามตัดทิ้ง) · ข้อความเซ็นยาวได้ไม่จำกัด ตัดที่ 10 บรรทัด
+                maxLines: tx == null ? 10 : null,
+                overflow: tx == null ? TextOverflow.ellipsis : null,
                 style: st.mono(fontSize: 12, color: ObsidianColors.textSoft, height: 1.5),
               ),
             ),
           ),
+          if (tx != null && tx.warnings.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ObsidianNotice(
+              key: const ValueKey('wc-tx-warnings'),
+              tone: danger ? ObsidianTone.danger : ObsidianTone.warning,
+              icon: Icons.warning_amber_rounded,
+              lines: tx.warnings,
+              emphasizeFirst: danger,
+            ),
+          ],
+          if (fee != null && chain != null) ...[
+            const SizedBox(height: 10),
+            _feeLine(
+              l,
+              fee,
+              chain,
+              (text, problem) => Text(
+                text,
+                key: const ValueKey('wc-tx-fee'),
+                style: st.ui(
+                  fontSize: 12.5,
+                  fontWeight: problem ? FontWeight.w600 : FontWeight.w400,
+                  color: problem ? ObsidianColors.dangerSoft : ObsidianColors.textSec,
+                ),
+              ),
+            ),
+          ],
+          if (needsAck) ...[
+            const SizedBox(height: 8),
+            ObsidianCheckTile(
+              key: const ValueKey('wc-tx-ack'),
+              value: acked,
+              onChanged: locked ? null : (v) => _setAck(v ? _ackKey(request.id, view) : null),
+              text: l.t('txr.ack'),
+            ),
+          ],
           if (more > 0) ...[
             const SizedBox(height: 8),
             Text(
@@ -333,7 +392,10 @@ extension _DAppObsidian on _DAppConnectScreenState {
                   label: l.t('wc.confirm'),
                   height: 52,
                   loading: _action == 'approveRequest',
-                  onPressed: locked ? null : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                  // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
+                  onPressed: locked || (needsAck && !acked)
+                      ? null
+                      : () => _run('approveRequest', () => wc.approveRequest(request.id)),
                 ),
               ),
             ],
