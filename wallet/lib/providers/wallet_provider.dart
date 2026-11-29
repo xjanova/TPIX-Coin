@@ -894,6 +894,12 @@ class WalletProvider extends ChangeNotifier {
   Future<void> deleteWallet() async {
     WalletAuthService.clearSession(); // Clear auth on delete
     await _walletService.deleteWallet();
+    // เครื่องหมาย "เพิ่มเหรียญมาตรฐานแล้ว" อยู่ใน prefs ต่อช่อง — ไม่ล้าง = กระเป๋าใหม่ไม่ได้ TPIX/USDT
+    try {
+      await TokenService.forgetAllDefaultTokens();
+    } catch (e) {
+      debugPrint('deleteWallet: token marker cleanup failed ${e.runtimeType}');
+    }
     _hasWallet = false;
     _isUnlocked = false;
     _address = null;

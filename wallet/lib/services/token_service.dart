@@ -346,6 +346,14 @@ class TokenService {
     }
   }
 
+  /// ล้างเครื่องหมายของทุกช่อง (ตอนลบกระเป๋าทั้งหมด)
+  static Future<void> forgetAllDefaultTokens() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys().where((k) => k.startsWith('auto_tokens_')).toList()) {
+      await prefs.remove(key);
+    }
+  }
+
   /// Get list of known/popular tokens for any chain.
   static List<Map<String, String>> knownTokensForChain(int chainId) {
     final chain = ChainConfig.byId(chainId);

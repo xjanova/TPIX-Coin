@@ -47,6 +47,7 @@ class WalletService {
   static const _keyPinAttempts = 'tpix_pin_attempts';
   static const _keyPinLockUntil = 'tpix_pin_lock_until';
   static const _keyBiometricToken = 'tpix_biometric_token';
+  static const _keyHdNext = 'tpix_hd_next'; // HD index ถัดไป (เดินหน้าอย่างเดียว)
   static const int _pbkdf2Iterations = 100000;
   static const int _maxPinAttempts = 5;
   static const int _pinLockoutMinutes = 5;
@@ -113,6 +114,7 @@ class WalletService {
 
     // Generate or load mnemonic
     String mnemonic;
+    var freshSeed = false;
     if (_mnemonic != null) {
       mnemonic = _mnemonic!;
     } else {
@@ -123,21 +125,33 @@ class WalletService {
       } else {
         mnemonic = bip39.generateMnemonic(strength: 128); // 12 words
         _mnemonic = mnemonic;
+        freshSeed = true;
       }
     }
 
     final slot = _nextSlot();
-    final hdIndex = _wallets.where((w) => w.isHD).length; // next HD index
     final walletName = name ?? 'Wallet $slot';
 
-    // Derive key from HD path
-    final seed = bip39.mnemonicToSeed(mnemonic);
-    final root = bip32.BIP32.fromSeed(seed);
-    final child = root.derivePath("$_hdPath$hdIndex");
+    // HD index: เดิมใช้ "จำนวนกระเป๋า HD" → ลบใบแรกแล้วสร้างใหม่ ได้ index ซ้ำกับใบที่ยังอยู่
+    // (สองช่อง key เดียวกัน) — ตอนนี้ใช้ตัวนับที่เดินหน้าอย่างเดียว + ข้าม address ที่มีอยู่แล้ว
+    // seed ใหม่เริ่มที่ 0 เสมอ ไม่งั้นกู้จาก 12 คำแล้วได้ address คนละใบ (import ใช้ index 0)
+    final storedNext = freshSeed ? null : int.tryParse(await _storage.read(key: _keyHdNext) ?? '');
+    var hdIndex = freshSeed ? 0 : (storedNext ?? _wallets.where((w) => w.isHD).length);
+    final root = bip32.BIP32.fromSeed(bip39.mnemonicToSeed(mnemonic));
+    final existing = _wallets.map((w) => w.address.toLowerCase()).toSet();
 
-    final privateKeyHex = HEX.encode(child.privateKey!);
-    final credentials = EthPrivateKey.fromHex(privateKeyHex);
-    final address = credentials.address.hex;
+    late String privateKeyHex;
+    late EthPrivateKey credentials;
+    late String address;
+    for (var tries = 0;; tries++) {
+      if (tries > maxWallets) throw Exception('Could not derive a new wallet address');
+      final child = root.derivePath("$_hdPath$hdIndex");
+      privateKeyHex = HEX.encode(child.privateKey!);
+      credentials = EthPrivateKey.fromHex(privateKeyHex);
+      address = credentials.address.hex;
+      if (!existing.contains(address.toLowerCase())) break;
+      hdIndex++;
+    }
 
     // Add wallet info
     final walletInfo = WalletInfo(
@@ -155,6 +169,7 @@ class WalletService {
 
     // Store private key
     await _storage.write(key: 'tpix_pk_$slot', value: privateKeyHex);
+    await _storage.write(key: _keyHdNext, value: '${hdIndex + 1}');
 
     return {
       'mnemonic': mnemonic,
@@ -169,9 +184,8 @@ class WalletService {
       throw Exception('Invalid mnemonic phrase');
     }
 
-    _mnemonic = mnemonic.trim();
-
-    final seed = bip39.mnemonicToSeed(_mnemonic!);
+    final phrase = mnemonic.trim();
+    final seed = bip39.mnemonicToSeed(phrase);
     final root = bip32.BIP32.fromSeed(seed);
     final child = root.derivePath("${_hdPath}0");
 
@@ -181,10 +195,12 @@ class WalletService {
     final slot = _nextSlot();
     final address = credentials.address.hex;
 
-    // Check for duplicate address
+    // Check for duplicate address — ก่อนแตะ _mnemonic: นำเข้าซ้ำแล้วล้ม
+    // ต้องไม่ทิ้ง seed ใหม่ไว้ในหน่วยความจำ (save ครั้งถัดไปจะเขียนทับ seed เดิม)
     if (_wallets.any((w) => w.address.toLowerCase() == address.toLowerCase())) {
       throw Exception('Wallet already exists');
     }
+    _mnemonic = phrase;
 
     final walletInfo = WalletInfo(
       slot: slot,
@@ -198,6 +214,7 @@ class WalletService {
     _address = address;
 
     await _storage.write(key: 'tpix_pk_$slot', value: privateKeyHex);
+    await _storage.write(key: _keyHdNext, value: '1'); // seed นี้ใช้ index 0 ไปแล้ว
 
     return address;
   }
@@ -269,8 +286,16 @@ class WalletService {
     if (index == -1) throw Exception('Wallet not found');
 
     _wallets.removeAt(index);
+    // บันทึกรายการก่อน — ถ้าขั้นถัดไปล้ม กระเป๋าที่ลบต้องไม่กลับมาตอนเปิดแอพใหม่
+    await _saveWalletList();
     await _storage.delete(key: 'tpix_pk_$slot');
+    // ช่องนี้จะถูกแจกให้กระเป๋าใหม่ซ้ำ → ล้างข้อมูลที่ผูกกับเลขช่องให้หมด
     await DbService.deleteTxForSlot(slot);
+    try {
+      await DbService.clearSignHistory(slot);
+    } catch (e) {
+      debugPrint('deleteWallet: sign history cleanup failed ${e.runtimeType}');
+    }
 
     // If deleted active wallet, switch to first remaining
     if (_activeSlot == slot && _wallets.isNotEmpty) {
@@ -280,7 +305,6 @@ class WalletService {
       _credentials = null;
       _address = null;
     }
-    await _saveWalletList();
   }
 
   // ================================================================
@@ -343,6 +367,9 @@ class WalletService {
   /// Unlock wallet using biometric token (skips PIN entry)
   /// Compares stored biometric token against PIN hash — never exposes raw PIN.
   Future<bool> unlockWithBiometric() async {
+    // ล็อกจาก PIN ผิดหลายครั้ง → ห้ามเลี่ยงด้วยสแกนนิ้ว (บางเครื่องให้ใช้รหัสเครื่องแทนได้)
+    // และห้ามให้ทางนี้ล้างตัวนับครั้งที่ผิดทิ้ง
+    if (await isPinLocked()) return false;
     final stored = await _storage.read(key: _keyBiometricToken);
     if (stored == null || !stored.contains(':')) return false;
     final parts = stored.split(':');
@@ -612,6 +639,12 @@ class WalletService {
 
   /// Delete ALL wallets
   Future<void> deleteWallet() async {
+    // แถวใน SQLite ผูกกับเลขช่อง — ไม่ล้าง = กระเป๋าใหม่ช่อง 1 ได้ประวัติ/โทเค็น/การเซ็นของใบเก่า
+    try {
+      await DbService.wipeWalletData();
+    } catch (e) {
+      debugPrint('deleteWallet: db wipe failed ${e.runtimeType}');
+    }
     await _storage.deleteAll();
     await DbService.close();
     _credentials = null;
@@ -797,7 +830,7 @@ class WalletService {
       expectedFrom: expectedFrom,
     );
 
-    await DbService.insertTx(
+    await _recordSent(
       TxRecord(
         txHash: sent.hash,
         fromAddress: sent.from,
@@ -809,6 +842,19 @@ class WalletService {
       slot,
     );
     return sent.hash;
+  }
+
+  /// บันทึกประวัติหลังส่งขึ้นเชนแล้ว — ห้ามโยน error ต่อ
+  ///
+  /// ถึงตรงนี้ธุรกรรมออกไปแล้ว ถ้าบันทึกลง DB พัง (ล็อก/ดิสก์เต็ม) แล้วโยนต่อ
+  /// หน้าส่งจะขึ้นว่า "ส่งไม่สำเร็จ" ผู้ใช้กดซ้ำ = โอนสองรอบ
+  /// ประวัติที่ขาดไปจะกลับมาเองตอน sync กับ explorer
+  static Future<void> _recordSent(TxRecord tx, int slot) async {
+    try {
+      await DbService.insertTx(tx, slot);
+    } catch (e) {
+      debugPrint('insertTx after broadcast failed: ${e.runtimeType}');
+    }
   }
 
   /// ส่งโทเค็น ERC-20: เรียก transfer(to, amount) ของสัญญาโทเค็น
@@ -837,7 +883,7 @@ class WalletService {
     );
 
     // บันทึกเป็น "ส่งโทเค็นให้ผู้รับ" ไม่ใช่ "ส่ง 0 TPIX ให้สัญญา"
-    await DbService.insertTx(
+    await _recordSent(
       TxRecord(
         txHash: sent.hash,
         fromAddress: sent.from,
@@ -1013,7 +1059,7 @@ class WalletService {
     // Store cross-chain transaction locally so it appears in history
     // เชนอื่นเก็บสัญลักษณ์/ทศนิยมของเชนนั้น ไม่งั้นประวัติโชว์ BNB เป็น "TPIX"
     final chain = chainId == TpixChain.chainId ? null : ChainConfig.byId(chainId);
-    await DbService.insertTx(
+    await _recordSent(
       historyAs != null
           ? TxRecord(
               txHash: sent.hash,

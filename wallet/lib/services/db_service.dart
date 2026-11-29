@@ -586,6 +586,17 @@ class DbService {
         where: 'wallet_slot = ?', whereArgs: [walletSlot]);
   }
 
+  /// ล้างข้อมูลที่ผูกกับเลขช่องกระเป๋าทุกช่อง (ใช้ตอน "ลบกระเป๋าทั้งหมด")
+  /// รายชื่อผู้ติดต่อกับประวัติราคาไม่ผูกกับกระเป๋า — เก็บไว้
+  static Future<void> wipeWalletData() async {
+    final db = await database;
+    final batch = db.batch()
+      ..delete('transactions')
+      ..delete('tokens')
+      ..delete('sign_history');
+    await batch.commit(noResult: true);
+  }
+
   /// Keep only the last N sign records per wallet — called periodically
   /// to prevent history from growing unbounded
   static Future<void> pruneSignHistory(int walletSlot,

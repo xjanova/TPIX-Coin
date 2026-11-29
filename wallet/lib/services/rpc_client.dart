@@ -90,8 +90,17 @@ class RpcClient {
   /// ถ้า URL เป็นของเชนที่รู้จัก → ได้ลิสต์สำรองของเชนนั้นด้วย
   static RpcClient forUrl(String rpcUrl, {int? chainId}) {
     for (final chain in ChainConfig.all) {
-      if (chain.rpcUrls.contains(rpcUrl) || chain.chainId == chainId) {
+      if (chain.rpcUrls.contains(rpcUrl)) {
+        // URL ของเชนหนึ่ง แต่ขอเซ็นให้อีกเชน = ส่งผิดเชน (nonce/gas คนละเชน) — หยุดเลย
+        if (chainId != null && chain.chainId != chainId) {
+          throw ArgumentError('rpcUrl belongs to chain ${chain.chainId}, not $chainId');
+        }
         return forChain(chain);
+      }
+    }
+    if (chainId != null) {
+      for (final chain in ChainConfig.all) {
+        if (chain.chainId == chainId) return forChain(chain);
       }
     }
     // URL นอกลิสต์ — แคชไว้ด้วย ไม่งั้นเปิด http.Client ใหม่ทิ้งไว้ทุกครั้งที่เรียก
