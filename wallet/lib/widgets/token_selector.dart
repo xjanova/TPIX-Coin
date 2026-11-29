@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../core/locale_provider.dart';
@@ -5,8 +7,12 @@ import '../core/themes/theme_bundle.dart';
 import '../core/themes/tokens.dart';
 import '../core/theme.dart';
 import '../models/chain_config.dart';
+import '../providers/wallet_provider.dart';
+import '../services/rpc_client.dart';
 import '../services/swap_service.dart';
 import '../services/token_list_service.dart';
+import '../services/token_search.dart';
+import '../services/token_service.dart';
 import 'obsidian/obsidian.dart';
 import 'tpix_coin_logo.dart';
 
@@ -68,68 +74,233 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
   final Map<String, BigInt> _balances = {};
   bool _loadingBalances = false;
 
+  /// เหรียญที่ผู้ใช้เพิ่มเองบนเชนนี้ (เฉพาะโหมดที่ใช้รายการของเชน — DEX ของ TPIX มีรายการคู่ของตัวเอง)
+  List<TokenDef> _userTokens = const [];
+
+  /// ค้นจากที่อยู่สัญญาที่ไม่อยู่ในรายการ → อ่านชื่อ/สัญลักษณ์/ทศนิยมจากเชน
+  Timer? _lookupTimer;
+  int _lookupSeq = 0;
+  TokenDef? _lookedUp;
+  bool _lookingUp = false;
+  String? _lookupErrorKey;
+
+  bool get _canLookup => widget.tokens == null;
+
   @override
   void initState() {
     super.initState();
+    if (_canLookup) {
+      final chainId = widget.chain.chainId;
+      _userTokens = [
+        for (final t in context.read<WalletProvider>().activeTokens)
+          if (t.chainId == chainId)
+            TokenDef(address: t.contractAddress, name: t.name, symbol: t.symbol, decimals: t.decimals, logoUrl: t.logoUrl),
+      ];
+    }
     _loadBalances();
   }
 
   @override
   void dispose() {
+    _lookupTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _loadBalances() async {
-    if (widget.walletAddress == null) return;
+    final owner = widget.walletAddress;
+    if (owner == null) return;
     setState(() => _loadingBalances = true);
 
+    // ถามพร้อมกันทุกตัว — ตัวที่อ่านไม่ได้ไม่แสดงยอด (ไม่ใช่ 0) และไม่ทำให้ตัวอื่นหาย
     final reader = widget.balanceOf;
-    if (reader != null) {
-      for (final token in _allTokens) {
-        final bal = await reader(token);
-        if (!mounted) return;
-        if (bal != null) _balances[token.address.toLowerCase()] = bal;
+    Future<BigInt?> read(TokenDef t) async {
+      try {
+        if (reader != null) return await reader(t);
+        if (t.isNative) return await SwapService.getNativeBalance(widget.chain, owner);
+        return await SwapService.getTokenBalance(widget.chain, t.address, owner);
+      } catch (_) {
+        return null;
       }
-      setState(() => _loadingBalances = false);
-      return;
     }
 
-    try {
-      // Load native balance
-      final nativeBal = await SwapService.getNativeBalance(
-        widget.chain,
-        widget.walletAddress!,
-      );
-      if (!mounted) return;
-      _balances[TokenDef.nativeAddress] = nativeBal;
-
-      // Load token balances
-      for (final token in widget.chain.knownTokens) {
-        final bal = await SwapService.getTokenBalance(
-          widget.chain,
-          token.address,
-          widget.walletAddress!,
-        );
-        if (!mounted) return;
-        _balances[token.address.toLowerCase()] = bal;
+    final tokens = _allTokens;
+    final results = await Future.wait(tokens.map(read));
+    if (!mounted) return;
+    setState(() {
+      for (var i = 0; i < tokens.length; i++) {
+        final bal = results[i];
+        if (bal != null) _balances[tokens[i].address.toLowerCase()] = bal;
       }
-    } catch (_) {}
-
-    if (mounted) setState(() => _loadingBalances = false);
+      _loadingBalances = false;
+    });
   }
 
-  List<TokenDef> get _allTokens => widget.tokens ?? widget.chain.allTokens;
+  List<TokenDef> get _allTokens => widget.tokens ?? TokenSearch.merge(widget.chain.allTokens, _userTokens);
+
+  bool _isListed(String address) {
+    final a = address.toLowerCase();
+    return _allTokens.any((t) => t.address.toLowerCase() == a);
+  }
+
+  /// ยังไม่ยืนยัน = ไม่ใช่เหรียญหลัก ไม่อยู่ในรายการของเชน และไม่อยู่ในรายการที่แอดมิน TPIX ยืนยัน
+  /// (ชื่อบนสัญญาใครก็ตั้งได้ — เหรียญปลอมชื่อ USDT ต้องเห็นที่อยู่และป้ายเตือน)
+  bool _isUnverified(TokenDef t) {
+    if (t.isNative) return false;
+    final a = t.address.toLowerCase();
+    if (widget.chain.knownTokens.any((k) => k.address.toLowerCase() == a)) return false;
+    if (widget.chain.chainId == TokenListService.chainId && TokenListService.current?.byAddress(a) != null) return false;
+    return true;
+  }
 
   List<TokenDef> get _filteredTokens {
-    final all = _allTokens;
-    if (_query.isEmpty) return all;
-    final q = _query.toLowerCase();
-    return all.where((t) {
-      return t.symbol.toLowerCase().contains(q) ||
-          t.name.toLowerCase().contains(q) ||
-          t.address.toLowerCase().contains(q);
-    }).toList();
+    // เรียงตามยอดเมื่อโหลดยอดครบแล้วเท่านั้น — ไม่ให้รายการกระโดดระหว่างโหลด
+    final held = _loadingBalances
+        ? null
+        : {for (final e in _balances.entries) if (e.value > BigInt.zero) e.key};
+    final ranked = TokenSearch.rank(_allTokens, _query, held: held);
+    final found = _lookedUp;
+    if (found != null && TokenSearch.isAddress(_query) &&
+        found.address.toLowerCase() == _query.trim().toLowerCase() && !_isListed(found.address)) {
+      return [...ranked, found];
+    }
+    return ranked;
+  }
+
+  void _onQueryChanged(String v) {
+    setState(() {
+      _query = v;
+      _lookedUp = null;
+      _lookupErrorKey = null;
+      _lookingUp = false;
+    });
+    _lookupTimer?.cancel();
+    final seq = ++_lookupSeq;
+    final q = v.trim();
+    if (!_canLookup || !TokenSearch.isAddress(q) || _isListed(q)) return;
+    _lookupTimer = Timer(const Duration(milliseconds: 350), () => _lookup(q, seq));
+  }
+
+  Future<void> _lookup(String address, int seq) async {
+    if (!mounted || seq != _lookupSeq) return;
+    setState(() => _lookingUp = true);
+    String? errorKey;
+    TokenDef? found;
+    try {
+      final info = await TokenService.fetchTokenInfo(address, 0, chainId: widget.chain.chainId);
+      if (info == null) {
+        errorKey = 'obs.swap.notToken';
+      } else {
+        found = TokenDef(address: info.contractAddress, name: info.name, symbol: info.symbol, decimals: info.decimals);
+      }
+    } on RpcUnavailableException {
+      errorKey = 'obs.swap.lookupFailed';
+    } catch (_) {
+      errorKey = 'obs.swap.lookupFailed';
+    }
+    // ผู้ใช้พิมพ์ต่อ/ปิดหน้าไปแล้ว → ทิ้งผลเก่า
+    if (!mounted || seq != _lookupSeq) return;
+    setState(() {
+      _lookingUp = false;
+      _lookedUp = found;
+      _lookupErrorKey = errorKey;
+    });
+    final owner = widget.walletAddress;
+    if (found == null || owner == null) return;
+    try {
+      final bal = await SwapService.getTokenBalance(widget.chain, found.address, owner);
+      if (!mounted || seq != _lookupSeq) return;
+      setState(() => _balances[found!.address.toLowerCase()] = bal);
+    } catch (_) {}
+  }
+
+  /// ปุ่มลัด: เหรียญหลัก + เหรียญแรกๆ ในรายการ (ไม่รวมตัวที่เลือกไว้อีกฝั่ง)
+  List<TokenDef> get _quickPicks {
+    final ex = widget.excludeAddress?.toLowerCase();
+    return _allTokens.where((t) => t.address.toLowerCase() != ex).take(6).toList();
+  }
+
+  /// แถบใต้ช่องค้นหา: ปุ่มลัด (ตอนยังไม่พิมพ์) หรือสถานะการค้นจากที่อยู่
+  Widget _buildSearchExtras({required Color text, required Color muted, required Color chipBg, required Color border}) {
+    final l = context.watch<LocaleProvider>();
+    if (_lookingUp || _lookupErrorKey != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        child: Row(
+          children: [
+            if (_lookingUp)
+              SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: muted))
+            else
+              Icon(Icons.info_outline_rounded, size: 16, color: muted),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l.t(_lookingUp ? 'obs.swap.lookingUp' : _lookupErrorKey!),
+                style: TextStyle(fontSize: 12, color: muted),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_query.trim().isNotEmpty) return const SizedBox.shrink();
+    final picks = _quickPicks;
+    if (picks.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+        itemCount: picks.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, i) {
+          final t = picks[i];
+          return Semantics(
+            button: true,
+            label: t.symbol,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => Navigator.pop(context, t),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
+                decoration: BoxDecoration(
+                  color: chipBg,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ObsidianTokenLogo(token: t, chain: widget.chain, size: 26),
+                    const SizedBox(width: 6),
+                    Text(t.symbol, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: text)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// บรรทัดรอง: ชื่อเหรียญ · ตัวที่ยังไม่ยืนยันแสดงป้ายเตือน + ที่อยู่ย่อ
+  Widget _subtitle(TokenDef token, TextStyle style, Color warn) {
+    if (!_isUnverified(token)) {
+      return Text(token.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+    }
+    final l = context.watch<LocaleProvider>();
+    final a = token.address;
+    final short = a.length > 12 ? '${a.substring(0, 6)}…${a.substring(a.length - 4)}' : a;
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: '⚠ ${l.t('obs.swap.unverified')} · ', style: style.copyWith(color: warn)),
+        TextSpan(text: '${token.name} · $short'),
+      ]),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
   }
 
   @override
@@ -215,7 +386,7 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
                 controller: _searchController,
                 style: const TextStyle(color: Colors.white, fontSize: 14),
                 decoration: InputDecoration(
-                  hintText: 'Search by name or address...',
+                  hintText: context.watch<LocaleProvider>().t('obs.swap.search'),
                   hintStyle: TextStyle(
                     color: AppTheme.textMuted.withValues(alpha: 0.5),
                     fontSize: 14,
@@ -224,18 +395,24 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
                   border: InputBorder.none,
                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 ),
-                onChanged: (v) => setState(() => _query = v),
+                onChanged: _onQueryChanged,
               ),
             ),
           ),
           const SizedBox(height: TpixGap.md),
+          _buildSearchExtras(
+            text: Colors.white,
+            muted: AppTheme.textMuted,
+            chipBg: AppTheme.bgSurface,
+            border: AppTheme.borderDim,
+          ),
 
           // Token list
           Expanded(
             child: tokens.isEmpty
                 ? Center(
                     child: Text(
-                      'No tokens found',
+                      context.watch<LocaleProvider>().t('obs.swap.noTokens'),
                       style: TextStyle(
                         color: AppTheme.textMuted.withValues(alpha: 0.5),
                         fontSize: 14,
@@ -289,13 +466,10 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
                           color: Colors.white,
                         ),
                       ),
-                      Text(
-                        token.name,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textMuted,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                      _subtitle(
+                        token,
+                        const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                        Colors.orangeAccent,
                       ),
                     ],
                   ),
@@ -393,10 +567,16 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
                 controller: _searchController,
                 hint: l.t('obs.swap.search'),
                 prefix: const Icon(Icons.search_rounded, size: 20, color: ObsidianColors.textMuted),
-                onChanged: (v) => setState(() => _query = v),
+                onChanged: _onQueryChanged,
               ),
             ),
             const SizedBox(height: 12),
+            _buildSearchExtras(
+              text: ObsidianColors.text,
+              muted: ObsidianColors.textMuted,
+              chipBg: const Color(0x14FFFFFF),
+              border: const Color(0x1FFFFFFF),
+            ),
             Expanded(
               child: tokens.isEmpty
                   ? Center(
@@ -443,10 +623,7 @@ class _TokenSelectorSheetState extends State<TokenSelectorSheet> {
                   children: [
                     Text(token.symbol,
                         style: st.ui(fontSize: 15, fontWeight: FontWeight.w600, color: ObsidianColors.text)),
-                    Text(token.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: st.ui(fontSize: 12, color: ObsidianColors.textMuted)),
+                    _subtitle(token, st.ui(fontSize: 12, color: ObsidianColors.textMuted), Colors.orangeAccent),
                   ],
                 ),
               ),
