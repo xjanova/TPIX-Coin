@@ -50,10 +50,15 @@ part 'add_token_obsidian.dart';
 class AddTokenScreen extends StatefulWidget {
   const AddTokenScreen({super.key});
 
-  /// QR แบบ EIP-681 (ethereum:0x…@56) บอกเชนมาด้วย — คืนเฉพาะเชนที่แอปรู้จัก
-  static int? chainFromQr(String raw) {
+  /// เชนที่ QR แบบ EIP-681 (ethereum:0x…@56) ระบุ — ไม่ระบุ = null (รวมเชนที่แอปไม่รองรับ)
+  static int? qrChainId(String raw) {
     final m = RegExp(r'^ethereum:(?:pay-)?0x[0-9a-f]{40}@(\d+)', caseSensitive: false).firstMatch(raw.trim());
-    final id = m == null ? null : int.tryParse(m.group(1)!);
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+
+  /// เชนจาก QR — คืนเฉพาะเชนที่แอปรู้จัก
+  static int? chainFromQr(String raw) {
+    final id = qrChainId(raw);
     if (id == null || ChainConfig.byId(id).chainId != id) return null;
     return id;
   }
@@ -246,6 +251,18 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
             final qrChain = AddTokenScreen.chainFromQr(value);
             Navigator.pop(context);
             if (!mounted) return;
+            // QR ระบุเชนที่แอปไม่รองรับ → บอกตรง ๆ ไม่แอบค้นที่อยู่นี้บนเชนที่เลือกอยู่
+            if (AddTokenScreen.qrChainId(value) != null && qrChain == null) {
+              _setInput(addr);
+              setState(() {
+                _searchSeq++;
+                _searchedInput = null;
+                _isLoading = false;
+                _clearResult();
+                _errorMsg = context.read<LocaleProvider>().t('token.qrChainUnsupported');
+              });
+              return;
+            }
             if (qrChain != null && qrChain != _chainId) {
               setState(() {
                 _chainId = qrChain;

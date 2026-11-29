@@ -196,14 +196,22 @@ void main() {
   });
 
   group('trustOf — ป้ายในรายการโทเค็น', () {
-    test('ตามประเภท และโทเค็นเชนอื่นไม่ติดป้าย', () {
+    test('ตามประเภท · เชนอื่นใช้กติกาเดียวกับหน้าเพิ่มโทเค็น (USDT ปลอมบน BSC ต้องมีโล่แดง)', () {
       expect(TokenTrustService.trustOf(_token(_idtc, symbol: 'IDTC'), _list).name, 'verified');
       expect(TokenTrustService.trustOf(_token(_fake, symbol: 'USDT'), _list), TokenTrust.lookalike);
       expect(TokenTrustService.trustOf(_token(_fake, symbol: 'ZZZ'), _list), TokenTrust.unverified);
+      // ที่อยู่ปลอมตั้งชื่อ USDT บน BSC = เลียนแบบ (ไม่ใช่ไม่ติดป้ายเงียบ ๆ)
       expect(
         TokenTrustService.trustOf(_token(_fake, symbol: 'USDT', chainId: 56), _list),
-        TokenTrust.unverified,
+        TokenTrust.lookalike,
       );
+      // USDT ตัวทางการบน BSC (ค่าในตัวแอป) = ยืนยันแล้ว · ชื่อไม่ซ้ำใคร = ไม่ยืนยัน
+      expect(
+        TokenTrustService.trustOf(
+            _token('0x55d398326f99059ff775485246999027b3197955', symbol: 'USDT', chainId: 56), _list),
+        TokenTrust.verified,
+      );
+      expect(TokenTrustService.trustOf(_token(_fake, symbol: 'ZZZ', chainId: 56), _list), TokenTrust.unverified);
     });
   });
 

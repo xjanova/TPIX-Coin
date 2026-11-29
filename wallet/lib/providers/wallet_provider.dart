@@ -12,6 +12,7 @@ import '../services/explorer_token_service.dart';
 import '../services/fiat_auto_detect.dart';
 import '../services/fiat_service.dart';
 import '../services/price_service.dart';
+import '../services/public_token_list_service.dart';
 import '../services/rpc_client.dart';
 import '../services/swap_service.dart';
 import '../services/token_list_service.dart';
@@ -818,11 +819,18 @@ class WalletProvider extends ChangeNotifier {
   /// — ได้ชุดใหม่ก็วาดโลโก้/ป้ายใหม่ · ไม่ผูกกับกระเป๋าใบไหน · ไม่ throw
   Future<void> refreshTokenList({bool force = false}) async {
     final list = TokenListService.current, explorer = ExplorerTokenService.current;
-    final (listAfter, explorerAfter) = await (
+    // มีเหรียญบนเชนอื่น → ต้องมีรายการมาตรฐานของเชนนั้นไว้ติดป้าย (แคช 24 ชม. — ไม่มีก็ยังใช้เหรียญในตัวแอป)
+    final otherChains = {for (final t in _tokens) if (t.chainId != TokenListService.chainId) t.chainId};
+    final publicBefore = [for (final c in otherChains) PublicTokenListService.forChain(c)];
+    final (listAfter, explorerAfter, _) = await (
       TokenListService.load(forceRefresh: force),
       ExplorerTokenService.load(),
+      otherChains.isEmpty ? Future<void>.value() : PublicTokenListService.load(),
     ).wait;
-    if (_disposed || (identical(list, listAfter) && identical(explorer, explorerAfter))) return;
+    final publicAfter = [for (final c in otherChains) PublicTokenListService.forChain(c)];
+    final publicSame = [for (var i = 0; i < publicBefore.length; i++) identical(publicBefore[i], publicAfter[i])]
+        .every((same) => same);
+    if (_disposed || (identical(list, listAfter) && identical(explorer, explorerAfter) && publicSame)) return;
     notifyListeners();
   }
 
