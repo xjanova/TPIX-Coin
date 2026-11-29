@@ -139,6 +139,11 @@ class WalletConnectService extends ChangeNotifier {
   /// id คำขอที่รับเข้ามาแล้ว — SDK กับการกวาดคลังคำขอค้างส่งตัวเดียวกันซ้ำได้
   final LinkedHashSet<int> _seenRequestIds = LinkedHashSet<int>();
 
+  /// ผลตรวจ Verify ของแต่ละคำขอ จับไว้ตอนรับเข้าคิว (ผูกกับตัววัตถุคำขอ ไม่ใช่ id ที่เว็บตั้งเอง)
+  /// ★ ห้ามอ่านสดจาก kit.pendingRequests — SDK ลบรายการนั้นเมื่อครบ 5 นาที แต่คิวของเรายังโชว์การ์ดอยู่
+  ///   คำเตือนแดง (scam / mismatch) จะกลายเป็น "ตรวจไม่ได้" สีเทา ก่อนผู้ใช้กดยืนยัน
+  final Expando<VerifyContext> _requestVerify = Expando<VerifyContext>('wcRequestVerify');
+
   /// กำลังส่งคำตอบอยู่ — กันแตะซ้ำแล้วตอบสองรอบ (หรือไปตอบตัวถัดไปที่ผู้ใช้ยังไม่เห็น)
   bool _busy = false;
   bool get busy => _busy;
@@ -576,6 +581,7 @@ class WalletConnectService extends ChangeNotifier {
         }
         // id เป็นเลขที่เว็บตั้งเอง ส่งซ้ำได้ — คำขอใหม่ห้ามได้ค่าธรรมเนียมที่ประเมินไว้ของคำขอเก่า id เดียวกัน
         _feeQuotes.remove(event.id);
+        _captureVerify(kit, event);
         _requests.add(event);
         _ensureTpixDexConfig(event.chainId);
         _notify();
@@ -988,17 +994,27 @@ class WalletConnectService extends ChangeNotifier {
     if (request == null) return null;
     final peer = peerOf(request.topic);
     if (peer == null) return null;
-    VerifyContext? context;
+    return WcOrigin.check(_requestVerify[request], peer.url);
+  }
+
+  /// SDK บันทึกคำขอ (พร้อมผลตรวจ) ก่อนส่ง event มา — อ่านตอนนี้ครั้งเดียวแล้วเก็บไว้กับคำขอ
+  /// id ซ้ำได้ (เว็บตั้งเอง) — ใช้ผลตรวจเฉพาะเมื่อ topic + method ตรงกัน · ไม่เจอ = ไม่มีผลตรวจ ("ตรวจไม่ได้")
+  void _captureVerify(ReownWalletKit kit, SessionRequestEvent event) {
     try {
-      final stored = _walletKit?.pendingRequests.get(request.id.toString());
-      // id ซ้ำได้ (เว็บตั้งเอง) — ใช้ผลตรวจเฉพาะเมื่อเป็นคำขอเดียวกัน
-      if (stored != null && stored.topic == request.topic && stored.method == request.method) {
-        context = stored.verifyContext;
+      final stored = kit.pendingRequests.get(event.id.toString());
+      if (stored != null && stored.topic == event.topic && stored.method == event.method) {
+        _requestVerify[event] = stored.verifyContext;
       }
     } catch (_) {
-      context = null;
+      // อ่านคลังไม่ได้ = ไม่มีผลตรวจ — การ์ดขึ้น "ตรวจที่มาไม่ได้"
     }
-    return WcOrigin.check(context, peer.url);
+  }
+
+  /// เทสต์: ใส่ผลตรวจ Verify ให้คำขอที่ใส่ด้วย [debugAddRequest]
+  @visibleForTesting
+  void debugSetRequestVerify(SessionRequestEvent event, VerifyContext context) {
+    _requestVerify[event] = context;
+    _notify();
   }
 
   /// เว็บเจ้าของคำขอ (ชื่อ / ที่อยู่) — null = ไม่รู้จัก session นั้น
