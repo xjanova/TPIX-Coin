@@ -11,11 +11,12 @@ import '../core/themes/theme_bundle.dart';
 import '../core/themes/tokens.dart';
 import '../core/themes/widgets/screen_background.dart';
 import '../models/chain_config.dart';
-import '../models/explorer_token_list.dart';
 import '../models/token_info.dart';
+import '../models/token_list.dart';
 import '../providers/wallet_provider.dart';
 import '../services/db_service.dart';
 import '../services/explorer_token_service.dart';
+import '../services/public_token_list_service.dart';
 import '../services/token_list_service.dart';
 import '../services/token_service.dart';
 import '../services/token_trust.dart';
@@ -28,7 +29,13 @@ import '../widgets/tpix_coin_logo.dart';
 // หน้าตาธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
 part 'add_token_obsidian.dart';
 
-/// เพิ่มโทเค็นบน TPIX Chain
+/// เพิ่มโทเค็น — เลือกเชนได้ (TPIX Chain / BSC / Polygon / Ethereum · เริ่มที่เชนที่เปิดอยู่)
+///
+/// - พิมพ์ชื่อ/สัญลักษณ์ = ค้นหาในรายการด้านล่าง (ตรงตัวเดียว + กดค้นหา = เปิดตัวนั้นเลย)
+/// - สแกน QR ที่อยู่สัญญาได้จากปุ่มในช่องที่อยู่ (QR แบบ ethereum:0x…@56 สลับเชนให้ด้วย)
+/// - เชนอื่น: รายการ = เหรียญในตัวแอป (USDT/USDC/wTPIX) + รายการมาตรฐานของ Uniswap
+///   (PublicTokenListService) · ตรวจของปลอมด้วยกติกาเดียวกัน (TokenTrustService.classifyOnChain)
+/// - TPIX Chain: กติกาเดิมทั้งหมดด้านล่าง
 ///
 /// - ใส่ที่อยู่สัญญา → อ่านชื่อ/สัญลักษณ์/ทศนิยมจากสัญญาเสมอ (ข้อมูลบนเชนชนะ)
 /// - อยู่ในรายการที่ยืนยันแล้ว → โชว์ข้อมูล/โลโก้จากรายการทันที + ป้าย "ยืนยันแล้ว"
@@ -43,22 +50,36 @@ part 'add_token_obsidian.dart';
 class AddTokenScreen extends StatefulWidget {
   const AddTokenScreen({super.key});
 
+  /// QR แบบ EIP-681 (ethereum:0x…@56) บอกเชนมาด้วย — คืนเฉพาะเชนที่แอปรู้จัก
+  static int? chainFromQr(String raw) {
+    final m = RegExp(r'^ethereum:(?:pay-)?0x[0-9a-f]{40}@(\d+)', caseSensitive: false).firstMatch(raw.trim());
+    final id = m == null ? null : int.tryParse(m.group(1)!);
+    if (id == null || ChainConfig.byId(id).chainId != id) return null;
+    return id;
+  }
+
   @override
   State<AddTokenScreen> createState() => _AddTokenScreenState();
 }
 
-/// แถวในรายการ "โทเค็นบน TPIX Chain" (แอดมินอนุมัติ + ผ่านกฎของ explorer แล้วเท่านั้น)
+/// แถวในรายการเหรียญที่เพิ่มได้ทันที
+/// TPIX Chain: แอดมินอนุมัติ + ผ่านกฎของ explorer · เชนอื่น: เหรียญที่ยอมรับแล้ว
 class _PickerItem {
-  final ExplorerToken token;
+  final String address;
+  final String name;
+  final String symbol;
   final TokenTrust trust;
   final String? logoUrl;
 
-  const _PickerItem(this.token, this.trust, this.logoUrl);
+  const _PickerItem({
+    required this.address,
+    required this.name,
+    required this.symbol,
+    required this.trust,
+    this.logoUrl,
+  });
 
-  String get address => token.address;
-  String get key => token.key;
-  String get name => token.name;
-  String get symbol => token.symbol;
+  String get key => address.toLowerCase();
 }
 
 class _AddTokenScreenState extends State<AddTokenScreen> {
@@ -95,12 +116,26 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
   int _searchSeq = 0;
   String? _searchedInput;
 
+  /// เชนที่จะเพิ่มโทเค็น — เริ่มที่เชนที่เปิดอยู่ในหน้าโฮม
+  late int _chainId;
+
+  /// กำลังโหลดรายการเหรียญมาตรฐานของเชนอื่น (ระหว่างนั้นโชว์เหรียญในตัวแอปไปก่อน)
+  bool _publicLoading = false;
+
+  bool get _onTpix => _chainId == TokenListService.chainId;
+  ChainConfig get _chain => ChainConfig.byId(_chainId);
+  TokenList? get _publicList => PublicTokenListService.forChain(_chainId);
+
   @override
   void initState() {
     super.initState();
+    final active = context.read<WalletProvider>().activeChainId;
+    _chainId = ChainConfig.byId(active).chainId;
     // โหลดเบื้องหลัง (มีแคชในเครื่องก็ได้ทันที) — ไม่บล็อกหน้าจอ
     _explorerLoading = true;
     unawaited(_loadExplorer());
+    _publicLoading = true;
+    unawaited(_loadPublic());
     // ต้องเรียกหลัง _loadExplorer: งานโหลดที่ค้างอยู่ใช้ร่วมกัน ตัวแรกเป็นคนกำหนดอายุแคช (1 ชม.)
     // ตัวนี้แค่ให้หน้าโฮมวาดป้าย/โลโก้ใหม่เมื่อได้ชุดใหม่
     unawaited(context.read<WalletProvider>().refreshTokenList());
@@ -117,13 +152,41 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     setState(() => _explorerLoading = false);
   }
 
-  /// มีข้อมูลครบทั้งสองด่านให้สร้างรายการได้ (ไม่ครบ = กล่องสถานะ + ลองใหม่ ไม่ใช่รายการว่าง)
-  static bool get _pickerReady => ExplorerTokenService.current != null && TokenListService.approved != null;
+  /// รายการเหรียญมาตรฐานของเชนอื่น (แคช 24 ชม.) — โหลดไม่ได้ก็ยังมีเหรียญในตัวแอป
+  Future<void> _loadPublic({bool force = false}) async {
+    await PublicTokenListService.load(forceRefresh: force);
+    if (!mounted) return;
+    setState(() => _publicLoading = false);
+  }
+
+  /// TPIX Chain: มีข้อมูลครบทั้งสองด่านให้สร้างรายการได้ (ไม่ครบ = กล่องสถานะ + ลองใหม่ ไม่ใช่รายการว่าง)
+  /// เชนอื่น: พร้อมเสมอ (มีเหรียญในตัวแอปอย่างน้อย)
+  bool get _pickerReady =>
+      !_onTpix || (ExplorerTokenService.current != null && TokenListService.approved != null);
 
   void _retryExplorer() {
+    if (!_onTpix) {
+      if (_publicLoading) return; // กดรัว = โหลดรอบเดียว
+      setState(() => _publicLoading = true);
+      unawaited(_loadPublic(force: true));
+      return;
+    }
     if (_explorerLoading) return; // กดรัว = โหลดรอบเดียว
     setState(() => _explorerLoading = true);
     unawaited(_loadExplorer(force: true));
+  }
+
+  /// เปลี่ยนเชน: ผลค้นหาเดิมเป็นของเชนก่อน → ทิ้ง · ช่องมีที่อยู่ครบ = ค้นใหม่บนเชนนี้ให้เลย
+  void _selectChain(int chainId) {
+    if (chainId == _chainId) return;
+    setState(() {
+      _chainId = chainId;
+      _searchSeq++;
+      _searchedInput = null;
+      _isLoading = false;
+      _clearResult();
+    });
+    if (WalletService.isValidAddress(_controller.text.trim())) unawaited(_search());
   }
 
   @override
@@ -180,8 +243,18 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
           onScanned: (value) {
             // Parse address from QR (could be ethereum: URI)
             final addr = WalletService.parseAddressFromQR(value) ?? value.trim();
-            _setInput(addr);
+            final qrChain = AddTokenScreen.chainFromQr(value);
             Navigator.pop(context);
+            if (!mounted) return;
+            if (qrChain != null && qrChain != _chainId) {
+              setState(() {
+                _chainId = qrChain;
+                _searchSeq++;
+                _searchedInput = null;
+                _clearResult();
+              });
+            }
+            _setInput(addr);
             _search();
           },
         ),
@@ -197,9 +270,15 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
 
     // Validate address format (+ checksum EIP-55 ถ้าเป็นตัวพิมพ์ผสม — กันพิมพ์ผิด)
     if (!WalletService.isValidAddress(input)) {
-      // พิมพ์ชื่อ/สัญลักษณ์ → ใช้กรองรายการด้านล่าง (มีผล = ไม่ใช่ข้อผิดพลาด)
-      // รายการโหลดไม่ได้ → กล่องสถานะด้านล่างบอกเหตุผลอยู่แล้ว ไม่ขึ้นว่า "ที่อยู่ไม่ถูกต้อง"
-      if (!input.toLowerCase().startsWith('0x') && (!_pickerReady || _pickerEntries().isNotEmpty)) {
+      // พิมพ์ชื่อ/สัญลักษณ์ → ค้นในรายการด้านล่าง ไม่ใช่ข้อผิดพลาด
+      // (ไม่เจอ = รายการบอกว่าไม่พบ · รายการโหลดไม่ได้ = กล่องสถานะบอกเหตุผล)
+      if (!input.toLowerCase().startsWith('0x')) {
+        // เจอตัวเดียว (หรือสัญลักษณ์ตรงตัวเดียว) → เปิดตัวนั้นให้เลย ผู้ใช้ไม่ต้องไปหาที่อยู่เอง
+        final pick = _singleMatch(input);
+        if (pick != null) {
+          _setInput(pick.address);
+          return _search();
+        }
         FocusScope.of(context).unfocus();
         return;
       }
@@ -212,12 +291,16 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
 
     final seq = ++_searchSeq;
     final slot = wallet.activeSlot;
+    final chainId = _chainId;
+    final onTpix = _onTpix;
     _searchedInput = input.toLowerCase();
     setState(() {
       _isLoading = true;
       _clearResult();
       // อยู่ในรายการที่ยืนยันแล้ว → โชว์ข้อมูลจากรายการไปก่อนระหว่างอ่านสัญญา
-      _prefill = TokenTrustService.verifiedFor(input, wallet.tokenList);
+      _prefill = onTpix
+          ? TokenTrustService.verifiedFor(input, wallet.tokenList)
+          : TokenTrustService.acceptedFor(chainId, input, _publicList);
     });
     bool stale() => !mounted || seq != _searchSeq;
 
@@ -230,19 +313,23 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
       });
     }
 
-    // Check if already added
-    if (await DbService.tokenExists(input, slot)) return fail('token.alreadyAdded');
+    // Check if already added (ต่อเชน — ที่อยู่เดียวกันบนคนละเชนคือคนละเหรียญ)
+    if (await DbService.tokenExists(input, slot, chainId: chainId)) return fail('token.alreadyAdded');
 
     // รายการที่ยืนยันแล้ว: ปกติมีในเครื่องอยู่แล้ว — ถ้าต้องรอเน็ต รอไม่เกิน 3 วิ
-    final listFuture = TokenListService.load().timeout(
-      const Duration(seconds: 3),
-      onTimeout: () => TokenListService.current,
-    );
+    final listFuture = onTpix
+        ? TokenListService.load().timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => TokenListService.current,
+          )
+        : PublicTokenListService.load()
+            .timeout(const Duration(seconds: 3), onTimeout: () {})
+            .then((_) => PublicTokenListService.forChain(chainId));
 
-    // อ่านจากสัญญาเสมอ — เน็ตล่ม ≠ "ไม่ใช่โทเค็น" (แยกข้อความ ไม่งั้นผู้ใช้คิดว่าที่อยู่ผิด)
+    // อ่านจากสัญญาบนเชนที่เลือกเสมอ — เน็ตล่ม ≠ "ไม่ใช่โทเค็น" (แยกข้อความ ไม่งั้นผู้ใช้คิดว่าที่อยู่ผิด)
     final TokenInfo? onChain;
     try {
-      onChain = await TokenService.fetchTokenInfo(input, slot);
+      onChain = await TokenService.fetchTokenInfo(input, slot, chainId: chainId);
     } catch (_) {
       return fail('token.networkError');
     }
@@ -250,22 +337,14 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     if (stale()) return;
     if (onChain == null) return fail('token.notFound');
 
-    // รายการจาก explorer: ใช้ชุดที่มีในเครื่อง ไม่รอเน็ต (ไม่มี = ตรวจแบบเดิม ไม่อ่อนลง)
-    final trust = TokenTrustService.classify(
-      address: onChain.contractAddress,
-      name: onChain.name,
-      symbol: onChain.symbol,
-      decimals: onChain.decimals,
-      list: list,
-      explorer: ExplorerTokenService.current,
-    );
+    final trust = _classify(onChain, chainId, list);
     final token = _withTrustedLogo(onChain, trust);
 
     // Fetch balance (ดึงไม่ได้ = ไม่โชว์ ไม่ใช่ 0)
     double? bal;
     final address = wallet.address;
     if (address != null) {
-      bal = await TokenService.getFormattedBalance(token.contractAddress, address, token.decimals);
+      bal = await TokenService.getFormattedBalance(token.contractAddress, address, token.decimals, chainId: chainId);
     }
     if (stale()) return;
     setState(() {
@@ -276,6 +355,27 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
       _balance = bal;
     });
   }
+
+  /// จัดประเภทตามเชน: TPIX Chain = รายการที่แอดมินอนุมัติ + explorer (ชุดในเครื่อง ไม่รอเน็ต
+  /// — ไม่มี = ตรวจแบบเดิม ไม่อ่อนลง) · เชนอื่น = เหรียญในตัวแอป + รายการมาตรฐาน
+  static TokenTrustResult _classify(TokenInfo onChain, int chainId, TokenList? list) =>
+      chainId == TokenListService.chainId
+          ? TokenTrustService.classify(
+              address: onChain.contractAddress,
+              name: onChain.name,
+              symbol: onChain.symbol,
+              decimals: onChain.decimals,
+              list: list,
+              explorer: ExplorerTokenService.current,
+            )
+          : TokenTrustService.classifyOnChain(
+              chainId: chainId,
+              address: onChain.contractAddress,
+              name: onChain.name,
+              symbol: onChain.symbol,
+              decimals: onChain.decimals,
+              publicList: list,
+            );
 
   /// โลโก้ให้เฉพาะตัวที่ยืนยันแล้ว/ยืนยันซอร์สโค้ด — ตัวไม่ยืนยันห้ามยืมโลโก้ของใคร (กันปลอมตัว)
   static TokenInfo _withTrustedLogo(TokenInfo t, TokenTrustResult trust) {
@@ -387,6 +487,8 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     final wallet = context.read<WalletProvider>();
     final messenger = ScaffoldMessenger.of(context);
     final slot = wallet.activeSlot;
+    final chainId = _chainId;
+    final onTpix = _onTpix;
     setState(() => _quickAdding = key);
 
     void toast(String text, {bool ok = false}) => messenger.showSnackBar(SnackBar(
@@ -396,13 +498,13 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
         ));
 
     try {
-      if (await DbService.tokenExists(key, slot)) {
+      if (await DbService.tokenExists(key, slot, chainId: chainId)) {
         await wallet.loadTokens();
         return;
       }
       final TokenInfo? onChain;
       try {
-        onChain = await TokenService.fetchTokenInfo(key, slot);
+        onChain = await TokenService.fetchTokenInfo(key, slot, chainId: chainId);
       } catch (_) {
         if (mounted) toast(l.t('token.networkError'));
         return;
@@ -412,18 +514,28 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
         toast(l.t('token.notFound'));
         return;
       }
-      // ทศนิยมจากสัญญาเสมอ · ทั้งสองรายการใช้ชุดล่าสุด (หลุดระหว่างรอ = ไม่ผ่าน)
-      final explorer = ExplorerTokenService.current;
-      final trust = TokenTrustService.classify(
-        address: onChain.contractAddress,
-        name: onChain.name,
-        symbol: onChain.symbol,
-        decimals: onChain.decimals,
-        list: wallet.tokenList,
-        explorer: explorer,
-      );
-      final pickable = TokenTrustService.isPickable(key, approved: TokenListService.approved, explorer: explorer);
+      // ทศนิยมจากสัญญาเสมอ · รายการใช้ชุดล่าสุด (หลุดระหว่างรอ = ไม่ผ่าน)
+      final TokenTrustResult trust;
+      final bool pickable;
+      if (onTpix) {
+        final explorer = ExplorerTokenService.current;
+        trust = TokenTrustService.classify(
+          address: onChain.contractAddress,
+          name: onChain.name,
+          symbol: onChain.symbol,
+          decimals: onChain.decimals,
+          list: wallet.tokenList,
+          explorer: explorer,
+        );
+        pickable = TokenTrustService.isPickable(key, approved: TokenListService.approved, explorer: explorer);
+      } else {
+        final publicList = PublicTokenListService.forChain(chainId);
+        trust = _classify(onChain, chainId, publicList);
+        pickable = TokenTrustService.acceptedFor(chainId, key, publicList) != null;
+      }
       if (!pickable || !trust.canQuickAdd) {
+        // เปลี่ยนเชนระหว่างรอ → ไม่เปิดหน้าตรวจของเชนเก่าบนเชนใหม่
+        if (_chainId != chainId) return;
         _setInput(item.address);
         unawaited(_search());
         return;
@@ -447,22 +559,48 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     }
   }
 
-  /// เหรียญที่ผ่านทั้งสองด่าน (แอดมินอนุมัติ + explorer) — ค่าในตัวแอปไม่ปน
-  /// กรองตามคำค้น ([all] = ไม่กรอง) · ตัวที่ชื่อซ้ำ/เลียนแบบไปอยู่ท้ายรายการ
+  static bool _matches(String q, String symbol, String name, String key) =>
+      q.isEmpty || symbol.toLowerCase().contains(q) || name.toLowerCase().contains(q) || key.startsWith(q);
+
+  /// รายการที่เพิ่มได้ทันทีของเชนที่เลือก กรองตามคำค้น ([all] = ไม่กรอง)
+  /// - TPIX Chain: ผ่านทั้งสองด่าน (แอดมินอนุมัติ + explorer) — ค่าในตัวแอปไม่ปน
+  ///   ตัวที่ชื่อซ้ำ/เลียนแบบไปอยู่ท้ายรายการ
+  /// - เชนอื่น: เหรียญในตัวแอป (ขึ้นก่อน) + รายการมาตรฐาน — สัญลักษณ์ที่ขึ้นต้นด้วยคำค้นมาก่อน
   List<_PickerItem> _pickerEntries({bool all = false}) {
+    final q = all ? '' : _query.toLowerCase();
+    if (!_onTpix) {
+      final items = [
+        for (final t in TokenTrustService.acceptedTokens(_chainId, _publicList))
+          if (_matches(q, t.symbol, t.name, t.address.toLowerCase()))
+            _PickerItem(
+              address: t.address,
+              name: t.name,
+              symbol: t.symbol,
+              trust: TokenTrust.verified,
+              logoUrl: TokenTrustService.isHttpsUrl(t.logoUrl) ? t.logoUrl : null,
+            ),
+      ];
+      if (q.isEmpty) return items;
+      return [
+        ...items.where((i) => i.symbol.toLowerCase().startsWith(q)),
+        ...items.where((i) => !i.symbol.toLowerCase().startsWith(q)),
+      ];
+    }
     final explorer = ExplorerTokenService.current;
     final list = TokenListService.approved;
     if (explorer == null || list == null) return const [];
-    final q = all ? '' : _query.toLowerCase();
     final items = <_PickerItem>[];
     for (final t in explorer.tokens) {
       if (!TokenTrustService.isPickable(t.key, approved: list, explorer: explorer)) continue;
-      if (q.isNotEmpty &&
-          !(t.symbol.toLowerCase().contains(q) || t.name.toLowerCase().contains(q) || t.key.startsWith(q))) {
-        continue;
-      }
+      if (!_matches(q, t.symbol, t.name, t.key)) continue;
       final trust = TokenTrustService.trustOfExplorer(t, list: list, explorer: explorer);
-      items.add(_PickerItem(t, trust, TokenTrustService.explorerLogo(t, trust, list)));
+      items.add(_PickerItem(
+        address: t.address,
+        name: t.name,
+        symbol: t.symbol,
+        trust: trust,
+        logoUrl: TokenTrustService.explorerLogo(t, trust, list),
+      ));
     }
     return [
       ...items.where((i) => i.trust != TokenTrust.lookalike),
@@ -470,10 +608,19 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     ];
   }
 
-  /// ที่อยู่ของโทเค็นบน TPIX Chain ที่กระเป๋าใบนี้มีแล้ว (ตัวเล็ก)
-  static Set<String> _addedKeys(WalletProvider wallet) => {
+  /// คำค้นที่ชี้ได้ตัวเดียว: สัญลักษณ์ตรงตัวเดียว หรือผลค้นหามีตัวเดียว (ไม่นับตัวเลียนแบบ)
+  _PickerItem? _singleMatch(String input) {
+    final q = input.trim().toLowerCase();
+    final found = _pickerEntries().where((i) => i.trust != TokenTrust.lookalike).toList();
+    final exact = found.where((i) => i.symbol.toLowerCase() == q).toList();
+    if (exact.length == 1) return exact.first;
+    return found.length == 1 ? found.first : null;
+  }
+
+  /// ที่อยู่ของโทเค็นบนเชนที่เลือกที่กระเป๋าใบนี้มีแล้ว (ตัวเล็ก)
+  Set<String> _addedKeys(WalletProvider wallet) => {
         for (final t in wallet.tokens)
-          if (t.chainId == TokenListService.chainId) t.contractAddress.toLowerCase(),
+          if (t.chainId == _chainId) t.contractAddress.toLowerCase(),
       };
 
   /// แถว "รายการ X · สัญญา Y" ของช่องที่ไม่ตรง — เทียบกับรายการที่อนุมัติ หรือข้อมูลจาก explorer
@@ -496,12 +643,97 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
     ];
   }
 
+  // ── ข้อความที่ขึ้นกับเชน (TPIX Chain = รายการที่ TPIX อนุมัติ · เชนอื่น = รายการเหรียญที่ยอมรับ) ──
+
+  String get _unverifiedBodyKey => _onTpix ? 'token.unverifiedBody' : 'token.unverifiedBodyPublic';
+  String get _verifiedHintKey => _onTpix ? 'token.verifiedHint' : 'token.verifiedHintPublic';
+
+  String _listTitle(LocaleProvider l) =>
+      _onTpix ? l.t('token.listTitle') : l.t('token.listTitleChain').replaceAll('{chain}', _chain.name);
+
+  String _listSubtitle(LocaleProvider l) => l.t(_onTpix ? 'token.listSubtitle' : 'token.listSubtitlePublic');
+
+  /// รายการว่างหลังกรอง: ไม่มีอะไรเลย / ไม่ตรงคำค้น
+  String _listEmptyText(LocaleProvider l) {
+    if (_query.isNotEmpty && _pickerEntries(all: true).isNotEmpty) {
+      return l.t(_onTpix ? 'token.listNoMatch' : 'token.listNoMatchPublic');
+    }
+    return l.t(_onTpix ? 'token.explorerEmpty' : 'token.listNoMatchPublic');
+  }
+
+  /// รายการที่โชว์อาจไม่ล่าสุด (ดึงรอบล่าสุดไม่สำเร็จ)
+  bool get _listStale =>
+      _onTpix ? (ExplorerTokenService.isStale || TokenListService.isStale) : PublicTokenListService.isStale;
+
+  /// เชนอื่นที่ยังไม่มีรายการมาตรฐาน: กำลังโหลด / โหลดไม่ได้ (ยังมีเหรียญในตัวแอปให้เลือก)
+  String? _publicStatusText(LocaleProvider l) {
+    if (_onTpix || _publicList != null) return null;
+    return l.t(_publicLoading ? 'token.publicListLoading' : 'token.publicListUnavailable');
+  }
+
+  /// ปุ่มเลือกเชน — ใช้ร่วมกันทั้งสองธีม (สีส่งเข้ามา)
+  Widget _chainSelector({
+    required Color accent,
+    required Color text,
+    required Color muted,
+    required Color border,
+    TextStyle Function(TextStyle)? font,
+  }) {
+    TextStyle style(TextStyle s) => font?.call(s) ?? s;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final c in ChainConfig.all)
+          Semantics(
+            button: true,
+            selected: c.chainId == _chainId,
+            child: InkWell(
+              key: ValueKey('chain-${c.chainId}'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => _selectChain(c.chainId),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: c.chainId == _chainId ? accent.withValues(alpha: 0.16) : Colors.transparent,
+                  border: Border.all(color: c.chainId == _chainId ? accent.withValues(alpha: 0.6) : border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(color: c.color, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      c.shortName,
+                      style: style(TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: c.chainId == _chainId ? FontWeight.w700 : FontWeight.w500,
+                        color: c.chainId == _chainId ? text : muted,
+                      )),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   /// เนื้อหาคำเตือนของปลอม: ตัวจริงที่ชื่อซ้ำ + เหรียญอื่นบน explorer ที่ชื่อซ้ำ
   List<String> _lookalikeLines(TokenTrustResult trust, LocaleProvider l) => [
         l.t('token.lookalikeBody'),
         for (final real in trust.lookalikes)
           real.isNative
-              ? l.t('token.lookalikeNative')
+              ? (_onTpix
+                  ? l.t('token.lookalikeNative')
+                  : l.t('token.lookalikeNativeChain').replaceAll('{symbol}', real.symbol))
               : l.t('token.lookalikeReal').replaceAll('{symbol}', real.symbol).replaceAll('{address}', real.address),
         for (final twin in trust.explorerTwins)
           l.t('token.explorerTwin').replaceAll('{symbol}', twin.symbol).replaceAll('{address}', twin.address),
@@ -550,6 +782,12 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SizedBox(height: TpixGap.sm),
+
+                      // เลือกเชน
+                      Text(l.t('token.chainLabel'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.textSec)),
+                      const SizedBox(height: TpixGap.sm),
+                      _chainSelector(accent: AppTheme.primary, text: c.text, muted: c.textMuted, border: c.glassBorder),
+                      const SizedBox(height: TpixGap.md),
 
                       // Contract address input
                       Text(l.t('token.contractAddress'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.textSec)),
@@ -810,7 +1048,7 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
             color: AppTheme.warm,
             title: l.t('token.unverifiedTitle'),
             lines: [
-              l.t('token.unverifiedBody'),
+              l.t(_unverifiedBodyKey),
               if (!trust.listAvailable) l.t('token.listUnavailable'),
             ],
             c: c,
@@ -904,14 +1142,29 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
               const Icon(Icons.verified, color: AppTheme.primary, size: 18),
               const SizedBox(width: TpixGap.sm),
               Flexible(
-                child: Text(l.t('token.listTitle'), maxLines: 1, overflow: TextOverflow.ellipsis,
+                child: Text(_listTitle(l), maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.text)),
               ),
             ],
           ),
           const SizedBox(height: TpixGap.hair),
-          Text(l.t('token.listSubtitle'), style: TextStyle(fontSize: 11, color: c.textMuted)),
+          Text(_listSubtitle(l), style: TextStyle(fontSize: 11, color: c.textMuted)),
           const SizedBox(height: TpixGap.sm),
+          if (_publicStatusText(l) case final status?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                children: [
+                  Expanded(child: Text(status, style: TextStyle(fontSize: 11, color: c.textMuted))),
+                  if (!_publicLoading)
+                    TextButton(
+                      key: const ValueKey('public-retry'),
+                      onPressed: _retryExplorer,
+                      child: Text(l.t('token.retry'), style: const TextStyle(fontSize: 12, color: AppTheme.primary)),
+                    ),
+                ],
+              ),
+            ),
           // ไม่มีชุดที่ใช้ได้: กำลังโหลด (ครั้งแรก) หรือโหลดไม่ได้ → บอก + ลองใหม่ (ไม่ใช่รายการว่างเฉยๆ)
           if (!_pickerReady)
             _buildExplorerStatus(l, c)
@@ -919,10 +1172,7 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
             if (shown.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  l.t(_query.isEmpty || _pickerEntries(all: true).isEmpty ? 'token.explorerEmpty' : 'token.listNoMatch'),
-                  style: TextStyle(fontSize: 12, color: c.textMuted),
-                ),
+                child: Text(_listEmptyText(l), style: TextStyle(fontSize: 12, color: c.textMuted)),
               ),
             for (final t in shown) _pickerRow(t, added.contains(t.key), l, c),
             if (entries.length > shown.length)
@@ -941,9 +1191,6 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
       ),
     );
   }
-
-  /// ด่านไหนดึงรอบล่าสุดไม่สำเร็จ (โชว์ชุดในเครื่องอยู่) → บอกว่าอาจไม่ล่าสุด
-  static bool get _listStale => ExplorerTokenService.isStale || TokenListService.isStale;
 
   /// ข้อความตอนสร้างรายการไม่ได้ — บอกว่าด่านไหนโหลดไม่ได้
   static String _unavailableKey() =>
@@ -1003,7 +1250,7 @@ class _AddTokenScreenState extends State<AddTokenScreen> {
             Expanded(child: Text(l.t('token.explorerStale'), style: TextStyle(fontSize: 11, color: c.textMuted))),
             SizedBox(
               height: 32,
-              child: _explorerLoading
+              child: (_onTpix ? _explorerLoading : _publicLoading)
                   ? const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 12),
                       child: Center(

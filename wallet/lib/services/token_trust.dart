@@ -178,6 +178,92 @@ class TokenTrustService {
     return TokenTrustResult(trust: TokenTrust.unverified, listAvailable: listAvailable);
   }
 
+  // ================================================================
+  // เชนอื่น (Ethereum / BSC / Polygon)
+  // ================================================================
+
+  /// เหรียญที่ยอมรับแล้วบนเชนอื่น: ค่าในตัวแอปของเชนนั้น (USDT/USDC + wTPIX ของเรา)
+  /// ∪ รายการมาตรฐาน [publicList] (Uniswap) — ที่อยู่ซ้ำ → ค่าในตัวแอปชนะ (โลโก้ยืมจากรายการได้)
+  /// ค่าในตัวแอปมาก่อนเสมอ (ขึ้นต้นรายการในหน้าเพิ่มโทเค็น)
+  static List<TokenDef> acceptedTokens(int chainId, TokenList? publicList) {
+    final chain = ChainConfig.byId(chainId);
+    if (chain.chainId != chainId || chainId == _tpixChainId) return const [];
+    final byAddr = <String, TokenDef>{};
+    for (final t in [...ChainConfig.autoTokensFor(chainId), ...chain.knownTokens]) {
+      final key = t.address.toLowerCase();
+      if (byAddr.containsKey(key)) continue;
+      final listed = publicList?.byAddress(key);
+      byAddr[key] = TokenDef(
+        address: t.address,
+        name: t.name,
+        symbol: t.symbol,
+        decimals: t.decimals,
+        logoUrl: t.logoUrl ?? listed?.logoUri ?? _builtInLogos(chainId, key).whereType<String>().firstOrNull,
+      );
+    }
+    for (final e in publicList?.tokens ?? const <TokenListEntry>[]) {
+      if (e.chainId != chainId) continue;
+      byAddr.putIfAbsent(e.key, e.toTokenDef);
+    }
+    return byAddr.values.toList();
+  }
+
+  /// ข้อมูลที่ยอมรับแล้วของที่อยู่นี้บนเชนอื่น (null = ไม่อยู่ในรายการ)
+  static TokenDef? acceptedFor(int chainId, String address, TokenList? publicList) {
+    final key = address.toLowerCase();
+    for (final t in acceptedTokens(chainId, publicList)) {
+      if (t.address.toLowerCase() == key) return t;
+    }
+    return null;
+  }
+
+  /// จัดประเภทโทเค็นบนเชนอื่น — กติกาเดียวกับ TPIX Chain แต่ไม่มีด่าน explorer:
+  /// อยู่ในรายการที่ยอมรับ (ยืนยันแล้ว) → ชื่อซ้ำตัวที่ยอมรับ, เหรียญหลักของเชน หรือ "TPIX"
+  /// บนเชนที่มี wTPIX ของเรา (เลียนแบบ) → ไม่ยืนยัน
+  /// TPIX Chain ใช้ [classify] (มีรายการที่แอดมินอนุมัติ + explorer) — ส่ง 4289 มาที่นี่ = ไม่ยืนยันเสมอ
+  static TokenTrustResult classifyOnChain({
+    required int chainId,
+    required String address,
+    required String name,
+    required String symbol,
+    required int decimals,
+    TokenList? publicList,
+  }) {
+    final listAvailable = publicList != null;
+    final accepted = acceptedTokens(chainId, publicList);
+    final key = address.toLowerCase();
+    final listed = accepted.where((t) => t.address.toLowerCase() == key).firstOrNull;
+    if (listed != null) {
+      return TokenTrustResult(
+        trust: TokenTrust.verified,
+        listAvailable: listAvailable,
+        listed: listed,
+        mismatches: {
+          if (_norm(listed.name) != _norm(name)) TokenMetaField.name,
+          if (_norm(listed.symbol) != _norm(symbol)) TokenMetaField.symbol,
+          if (listed.decimals != decimals) TokenMetaField.decimals,
+        },
+      );
+    }
+    final skeletons = {skeleton(name), skeleton(symbol)}..remove('');
+    final refs = [
+      if (chainId != _tpixChainId) ChainConfig.byId(chainId).nativeToken,
+      // โทเค็นชื่อ "TPIX" บนเชนนี้ที่ไม่ใช่ wTPIX ตัวจริง = ของปลอม
+      if (ChainConfig.wtpixChainIds.contains(chainId) && chainId != _tpixChainId)
+        const TokenDef(address: ChainConfig.wtpixAddress, name: 'TPIX', symbol: 'TPIX', decimals: 18),
+      ...accepted,
+    ];
+    final lookalikes = <TokenDef>[
+      for (final ref in refs)
+        if ({skeleton(ref.name), skeleton(ref.symbol)}.any(skeletons.contains)) ref,
+    ];
+    return TokenTrustResult(
+      trust: lookalikes.isEmpty ? TokenTrust.unverified : TokenTrust.lookalike,
+      listAvailable: listAvailable,
+      lookalikes: lookalikes,
+    );
+  }
+
   /// explorer อ่านชื่อจากสัญญาเอง — ไม่ตรงกัน = ข้อมูลเก่าหรือสัญญาเปลี่ยน ต้องให้ผู้ใช้เห็น
   /// (ทศนิยมไม่เทียบ: ไม่ใช้ค่าจาก explorer เลย)
   static TokenTrustResult _sourceVerified(

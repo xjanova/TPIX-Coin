@@ -319,6 +319,14 @@ Future<void> _searchFor(WidgetTester tester, String address) async {
   await _drain(tester);
 }
 
+/// กดปุ่ม "เพิ่ม" ในการ์ดผลค้นหา — ตัวเลือกเชนทำให้การ์ดยาวเลยจอ 360×800 จึงเลื่อนมาก่อน
+Future<void> _tapAdd(WidgetTester tester) async {
+  final add = find.text(LocaleProvider().t('token.add'));
+  await tester.ensureVisible(add);
+  await tester.pump();
+  await tester.tap(add);
+}
+
 Future<List<String>> _savedAddresses(WidgetTester tester) async {
   final tokens = await tester.runAsync(() => DbService.getTokensForSlot(_slot));
   return tokens!.map((t) => t.contractAddress).toList();
@@ -640,17 +648,30 @@ void main() {
       expect(hint.style?.fontFamilyFallback, contains('Noto Sans Thai'));
     });
 
-    testWidgets('พิมพ์ชื่อ → กรองรายการ (ไม่ขึ้นว่าที่อยู่ผิด)', (tester) async {
+    testWidgets('พิมพ์ชื่อ → กรองรายการ (ไม่ขึ้นว่าที่อยู่ผิด) · ชี้ได้ตัวเดียว + ค้นหา → เปิดตัวนั้น',
+        (tester) async {
       await _open(tester);
+      // ชื่อที่ตรงหลายตัว: แค่กรอง ไม่ขึ้นข้อผิดพลาด
+      await tester.enterText(find.byType(TextField), 't');
+      await tester.pump();
+      await tester.tap(find.text(l.t('token.search')));
+      await tester.pump();
+      expect(find.text(l.t('token.invalidAddress')), findsNothing);
+      expect(find.text('IDTC'), findsOneWidget);
+      expect(find.text('USDT'), findsOneWidget);
+
       await tester.enterText(find.byType(TextField), 'idt');
       await tester.pump();
       expect(find.text('IDTC'), findsOneWidget);
       expect(find.text('USDT'), findsNothing);
 
+      // ตรงตัวเดียว → อ่านสัญญาของตัวนั้นให้เลย ผู้ใช้ไม่ต้องหาที่อยู่เอง
       await tester.tap(find.text(l.t('token.search')));
       await tester.pump();
+      await _drain(tester);
       expect(find.text(l.t('token.invalidAddress')), findsNothing);
-      expect(find.text('IDTC'), findsOneWidget);
+      expect(find.text(l.t('token.add')), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text.toLowerCase(), _idtc.toLowerCase());
     });
 
     testWidgets('แตะ + → อ่านสัญญาแล้วเพิ่มทันที (ข้อมูลจากสัญญา + โลโก้จากรายการ)',
@@ -724,7 +745,7 @@ void main() {
       expect(find.text(l.t('token.verified')), findsNothing);
       expect(find.text(l.t('token.listUnavailable')), findsNothing);
 
-      await tester.tap(find.text(l.t('token.add')));
+      await _tapAdd(tester);
       await tester.pump();
       await _drain(tester);
       expect(await _savedAddresses(tester), contains(_random));
@@ -739,7 +760,7 @@ void main() {
       expect(find.textContaining(ChainConfig.tpixUsdtAddress), findsOneWidget,
           reason: 'บอกที่อยู่ของตัวจริงให้เทียบ');
 
-      await tester.tap(find.text(l.t('token.add')));
+      await _tapAdd(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300)); // เปิดกล่องยืนยัน
       expect(find.text(l.t('token.lookalikeConfirmTitle')), findsOneWidget);
@@ -749,7 +770,7 @@ void main() {
       expect(await _savedAddresses(tester), isNot(contains(_fakeUsdt)));
       expect(find.text(l.t('token.lookalikeTitle')), findsOneWidget, reason: 'ยังอยู่หน้าเดิม');
 
-      await tester.tap(find.text(l.t('token.add')));
+      await _tapAdd(tester);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text(l.t('token.addAnyway')));

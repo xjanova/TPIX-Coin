@@ -198,9 +198,14 @@ class TokenListService {
     );
   }
 
-  static TokenListEntry? _parseEntry(Object? raw) {
+  static TokenListEntry? _parseEntry(Object? raw) => parseEntryFor(raw, const {chainId});
+
+  /// ตรวจโทเค็นหนึ่งตัวในรายการมาตรฐาน Uniswap Token List — ใช้ร่วมกับรายการของเชนอื่น
+  /// (PublicTokenListService) · chainId ต้องอยู่ใน [chains]
+  static TokenListEntry? parseEntryFor(Object? raw, Set<int> chains) {
     if (raw is! Map) return null;
-    if (raw['chainId'] != chainId) return null;
+    final entryChain = raw['chainId'];
+    if (entryChain is! int || !chains.contains(entryChain)) return null;
 
     final address = raw['address'];
     if (address is! String || !isValidListAddress(address)) return null;
@@ -213,7 +218,7 @@ class TokenListService {
     if (symbol == null || name == null) return null;
 
     return TokenListEntry(
-      chainId: chainId,
+      chainId: entryChain,
       address: address,
       name: name,
       symbol: symbol,
