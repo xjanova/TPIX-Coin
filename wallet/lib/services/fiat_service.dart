@@ -56,6 +56,16 @@ class FiatService {
     FiatCurrency('SGD', 'S\$', 'ดอลลาร์สิงคโปร์', 'Singapore Dollar'),
     FiatCurrency('MYR', 'RM', 'ริงกิต', 'Malaysian Ringgit'),
     FiatCurrency('LAK', '₭', 'กีบ', 'Lao Kip', decimals: 0),
+    // เพื่อนบ้าน + ตลาดใหญ่ในเอเชีย-แปซิฟิก (ตั้งให้อัตโนมัติจากประเทศตอนเปิดแอปครั้งแรก)
+    FiatCurrency('MMK', 'K', 'จ๊าต', 'Myanmar Kyat', decimals: 0),
+    FiatCurrency('KHR', '៛', 'เรียล', 'Cambodian Riel', decimals: 0),
+    FiatCurrency('VND', '₫', 'ดอง', 'Vietnamese Dong', decimals: 0),
+    FiatCurrency('IDR', 'Rp', 'รูเปียห์', 'Indonesian Rupiah', decimals: 0),
+    FiatCurrency('PHP', '₱', 'เปโซ', 'Philippine Peso'),
+    FiatCurrency('HKD', 'HK\$', 'ดอลลาร์ฮ่องกง', 'Hong Kong Dollar'),
+    FiatCurrency('TWD', 'NT\$', 'ดอลลาร์ไต้หวัน', 'New Taiwan Dollar'),
+    FiatCurrency('INR', '₹', 'รูปี', 'Indian Rupee'),
+    FiatCurrency('AUD', 'A\$', 'ดอลลาร์ออสเตรเลีย', 'Australian Dollar'),
   ];
 
   static FiatCurrency byCode(String code) =>
@@ -66,6 +76,11 @@ class FiatService {
   static http.Client Function() clientFactory = http.Client.new;
 
   static String _code = defaultCode;
+
+  /// ผู้ใช้ (หรือการตั้งอัตโนมัติครั้งแรก) เคยบันทึกสกุลเงินไว้แล้ว — ห้ามตั้งทับ
+  static bool _hasSavedChoice = false;
+  static bool get hasSavedChoice => _hasSavedChoice;
+
   static Map<String, double> _fx = {};
   static DateTime? _fxAt;
   static Map<String, double> _prices = {};
@@ -86,7 +101,10 @@ class FiatService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getString(_prefsCurrency);
-      if (saved != null && supported.any((c) => c.code == saved)) _code = saved;
+      if (saved != null && supported.any((c) => c.code == saved)) {
+        _code = saved;
+        _hasSavedChoice = true;
+      }
       _fx = _decodeMap(prefs.getString(_prefsFx)) ?? _fx;
       _prices = _decodeMap(prefs.getString(_prefsPrices)) ?? _prices;
     } catch (_) {
@@ -97,6 +115,7 @@ class FiatService {
   static Future<void> setCurrency(String code) async {
     if (!supported.any((c) => c.code == code)) return;
     _code = code;
+    _hasSavedChoice = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefsCurrency, code);
@@ -241,6 +260,7 @@ class FiatService {
   @visibleForTesting
   static void reset() {
     _code = defaultCode;
+    _hasSavedChoice = false;
     _fx = {};
     _fxAt = null;
     _prices = {};

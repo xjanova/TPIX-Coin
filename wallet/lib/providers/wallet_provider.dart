@@ -9,6 +9,7 @@ import '../models/tx_record.dart';
 import '../services/biometric_service.dart';
 import '../services/db_service.dart';
 import '../services/explorer_token_service.dart';
+import '../services/fiat_auto_detect.dart';
 import '../services/fiat_service.dart';
 import '../services/price_service.dart';
 import '../services/rpc_client.dart';
@@ -295,6 +296,18 @@ class WalletProvider extends ChangeNotifier {
     _priceStale = _priceQuote != null;
     await FiatService.load(); // สกุลเงินที่เลือก (ค่าเริ่มต้นบาท) + อัตราล่าสุดที่บันทึกไว้
     notifyListeners();
+    // เปิดแอปครั้งแรก: ตั้งสกุลเงินตามประเทศที่อยู่ (GPS) — ไม่รอ ไม่บล็อกหน้าจอ
+    unawaited(_autoPickFiat());
+  }
+
+  Future<void> _autoPickFiat() async {
+    final code = await FiatAutoDetect.runOnce(hasExistingWallet: _hasWallet);
+    if (code == null || _disposed) return;
+    notifyListeners();
+    // สกุลใหม่ยังไม่มีอัตรา → ดึงเลย (ไม่งั้นมูลค่าขึ้น "—" จนกว่าจะถึงรอบรีเฟรช)
+    if (FiatService.usdRate == null && await FiatService.refresh(force: true) && !_disposed) {
+      notifyListeners();
+    }
   }
 
   /// ล้างข้อมูลที่ผูกกับกระเป๋าใบปัจจุบัน — เรียกทุกครั้งที่เปลี่ยน/ลบ/ล็อกกระเป๋า
