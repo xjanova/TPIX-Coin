@@ -236,6 +236,9 @@ class _ObsSignRow extends StatelessWidget {
     final dt = DateTime.fromMillisecondsSinceEpoch((row['timestamp'] as int) * 1000);
     final (color, label, icon) = switch (row['status'] as String) {
       'signed' => (ObsidianColors.successSoft, isThai ? 'เซ็นแล้ว' : 'Signed', Icons.check_circle_rounded),
+      // ส่งขึ้นเชนแล้ว — เคยตกไป "ผิดพลาด" ผู้ใช้เข้าใจว่าไม่สำเร็จแล้วส่งซ้ำ
+      'tx_sent' => (ObsidianColors.successSoft, isThai ? 'ส่งแล้ว' : 'Sent', Icons.check_circle_rounded),
+      'wallet_changed' => (ObsidianColors.warning, isThai ? 'สลับกระเป๋า' : 'Wallet changed', Icons.swap_horiz_rounded),
       'rejected' => (ObsidianColors.dangerSoft, isThai ? 'ปฏิเสธ' : 'Rejected', Icons.cancel_rounded),
       'wallet_locked' => (ObsidianColors.warning, isThai ? 'กระเป๋าล็อก' : 'Locked', Icons.lock_rounded),
       _ => (ObsidianColors.warning, isThai ? 'ผิดพลาด' : 'Failed', Icons.error_outline_rounded),
@@ -427,6 +430,18 @@ class _SignHistoryRow extends StatelessWidget {
           const Color(0xFF10B981),
           th ? 'เซ็นแล้ว' : 'SIGNED',
           Icons.check_circle,
+        );
+      case 'tx_sent':
+        return (
+          const Color(0xFF10B981),
+          th ? 'ส่งแล้ว' : 'SENT',
+          Icons.check_circle,
+        );
+      case 'wallet_changed':
+        return (
+          const Color(0xFFF59E0B),
+          th ? 'สลับกระเป๋า' : 'WALLET CHANGED',
+          Icons.swap_horiz,
         );
       case 'rejected':
         return (

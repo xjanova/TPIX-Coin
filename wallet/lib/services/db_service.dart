@@ -21,7 +21,7 @@ class DbService {
 
     return openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: (db, version) async {
         await _createTables(db);
       },
@@ -44,33 +44,17 @@ class DbService {
         if (oldVersion < 7) {
           await _addTxTokenColumns(db);
         }
+        if (oldVersion < 8) {
+          await _txUniquePerSlot(db);
+        }
       },
     );
   }
 
   static Future<void> _createTables(Database db) async {
     // Transactions table
-    await db.execute('''
-      CREATE TABLE transactions(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tx_hash TEXT UNIQUE NOT NULL,
-        from_address TEXT NOT NULL,
-        to_address TEXT NOT NULL,
-        value TEXT NOT NULL,
-        direction TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        block_number INTEGER,
-        timestamp INTEGER,
-        created_at TEXT NOT NULL,
-        wallet_slot INTEGER NOT NULL,
-        token_address TEXT,
-        token_symbol TEXT,
-        token_decimals INTEGER
-      )
-    ''');
-    await db.execute('CREATE INDEX idx_tx_slot ON transactions(wallet_slot)');
-    await db.execute('CREATE INDEX idx_tx_hash ON transactions(tx_hash)');
-    await db.execute('CREATE INDEX idx_tx_timestamp ON transactions(wallet_slot, timestamp DESC)');
+    await db.execute(_txTableSql('transactions'));
+    await _createTxIndexes(db);
 
     // Tokens table
     await _createTokensTable(db);
@@ -101,6 +85,48 @@ class DbService {
     if (!have.contains('token_decimals')) {
       await db.execute('ALTER TABLE transactions ADD COLUMN token_decimals INTEGER');
     }
+  }
+
+  /// hash ไม่ซ้ำ "ภายในกระเป๋าเดียว" — กระเป๋า 1 โอนให้กระเป๋า 2 ในแอพเดียวกัน
+  /// ต้องมีแถวทั้งฝั่งส่ง (ช่อง 1) และฝั่งรับ (ช่อง 2)
+  static String _txTableSql(String name) => '''
+      CREATE TABLE $name(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tx_hash TEXT NOT NULL,
+        from_address TEXT NOT NULL,
+        to_address TEXT NOT NULL,
+        value TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        block_number INTEGER,
+        timestamp INTEGER,
+        created_at TEXT NOT NULL,
+        wallet_slot INTEGER NOT NULL,
+        token_address TEXT,
+        token_symbol TEXT,
+        token_decimals INTEGER,
+        UNIQUE(tx_hash, wallet_slot)
+      )
+    ''';
+
+  static Future<void> _createTxIndexes(Database db) async {
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_tx_slot ON transactions(wallet_slot)');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_tx_hash ON transactions(tx_hash)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_tx_timestamp ON transactions(wallet_slot, timestamp DESC)');
+  }
+
+  /// v8: เดิม tx_hash UNIQUE ทั้งตาราง → ฝั่งรับของกระเป๋าอีกใบในแอพเดียวกันถูก ignore เงียบ
+  /// SQLite แก้ constraint ไม่ได้ → สร้างตารางใหม่ ย้ายข้อมูล แล้วสลับชื่อ (อยู่ใน transaction ของ onUpgrade)
+  static Future<void> _txUniquePerSlot(Database db) async {
+    await db.execute('DROP TABLE IF EXISTS transactions_v8');
+    await db.execute(_txTableSql('transactions_v8'));
+    const cols = 'id, tx_hash, from_address, to_address, value, direction, status, '
+        'block_number, timestamp, created_at, wallet_slot, token_address, token_symbol, token_decimals';
+    await db.execute('INSERT INTO transactions_v8 ($cols) SELECT $cols FROM transactions');
+    await db.execute('DROP TABLE transactions');
+    await db.execute('ALTER TABLE transactions_v8 RENAME TO transactions');
+    await _createTxIndexes(db);
   }
 
   /// สมุดที่อยู่ — จงใจไม่มี wallet_slot เพราะเป็นข้อมูล "ผู้รับ" ไม่ใช่ "ผู้ส่ง"
@@ -282,13 +308,14 @@ class DbService {
   }
 
   /// Check if a transaction hash already exists
-  static Future<bool> txExists(String txHash) async {
+  /// [walletSlot] ระบุ = เช็คเฉพาะกระเป๋านั้น (hash เดียวกันมีได้ทั้งฝั่งส่งและฝั่งรับ)
+  static Future<bool> txExists(String txHash, {int? walletSlot}) async {
     final db = await database;
     final result = await db.query(
       'transactions',
       columns: ['id'],
-      where: 'tx_hash = ?',
-      whereArgs: [txHash],
+      where: walletSlot == null ? 'tx_hash = ?' : 'tx_hash = ? AND wallet_slot = ?',
+      whereArgs: walletSlot == null ? [txHash] : [txHash, walletSlot],
       limit: 1,
     );
     return result.isNotEmpty;
@@ -376,8 +403,8 @@ class DbService {
               'block_number': tx.blockNumber,
               'timestamp': tx.timestamp,
             },
-            where: "tx_hash = ? AND status = 'pending'",
-            whereArgs: [tx.txHash],
+            where: "tx_hash = ? AND wallet_slot = ? AND status = 'pending'",
+            whereArgs: [tx.txHash, walletSlot],
           );
         }
         if (tx.tokenAddress != null) {
@@ -393,8 +420,10 @@ class DbService {
               'token_decimals': tx.tokenDecimals,
             },
             // value = '0' เท่านั้น: ธุรกรรมที่มี TPIX ติดไปด้วย (เช่นสวอป) ห้ามถูกทับด้วยฝั่งโทเค็น
-            where: "tx_hash = ? AND token_address IS NULL AND token_symbol IS NULL AND value = '0'",
-            whereArgs: [tx.txHash],
+            // จำกัดช่องด้วย — ไม่งั้นการ sync ของกระเป๋าผู้รับไปทับแถวของกระเป๋าผู้ส่ง
+            where: "tx_hash = ? AND wallet_slot = ? AND token_address IS NULL "
+                "AND token_symbol IS NULL AND value = '0'",
+            whereArgs: [tx.txHash, walletSlot],
           );
         }
       }
@@ -584,6 +613,17 @@ class DbService {
     final db = await database;
     await db.delete('sign_history',
         where: 'wallet_slot = ?', whereArgs: [walletSlot]);
+  }
+
+  /// ล้างข้อมูลที่ผูกกับเลขช่องกระเป๋าทุกช่อง (ใช้ตอน "ลบกระเป๋าทั้งหมด")
+  /// รายชื่อผู้ติดต่อกับประวัติราคาไม่ผูกกับกระเป๋า — เก็บไว้
+  static Future<void> wipeWalletData() async {
+    final db = await database;
+    final batch = db.batch()
+      ..delete('transactions')
+      ..delete('tokens')
+      ..delete('sign_history');
+    await batch.commit(noResult: true);
   }
 
   /// Keep only the last N sign records per wallet — called periodically

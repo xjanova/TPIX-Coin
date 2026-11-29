@@ -21,7 +21,6 @@ part of 'home_screen.dart';
 /// ตัวเลขแสดงผลแบบไม่ขึ้นกับภาษาเครื่อง (ไม่ใช่ toString ของ double)
 final _amountFmt = NumberFormat('#,##0.00', 'en_US');
 final _smallFmt = NumberFormat('#,##0.00####', 'en_US');
-final _usdFmt = NumberFormat.currency(locale: 'en_US', symbol: '\$', decimalDigits: 2);
 
 String _obsAmount(double v) {
   if (v.isNaN || v.isInfinite) return '—';
@@ -344,22 +343,26 @@ extension _ObsidianHome on _HomeScreenState {
     String? sub;
     Color? subColor;
 
+    // มูลค่ารวมบนเชนนี้ (เหรียญหลัก + โทเค็นที่รู้ราคา) เป็นสกุลเงินที่ตั้งไว้ (ค่าเริ่มต้นบาท)
+    final total = wallet.toFiat(wallet.chainValueUsd(chain.chainId));
+    final totalText = total == null ? null : '≈ ${wallet.formatFiat(total)}';
+
     if (chain.chainId == TpixChain.chainId) {
       amount = wallet.hasBalance ? _obsAmount(wallet.balance) : '—';
-      final usd = wallet.portfolioValueUSD;
       if (wallet.isBalanceStale) {
         // ดึงยอดรอบล่าสุดไม่สำเร็จ — บอกตรง ๆ ว่าเป็นยอดเก่า / ยังไม่มียอด
         sub = l.t(wallet.hasBalance ? 'home.balanceStale' : 'home.balanceUnavailable');
         subColor = ObsidianColors.warning;
-      } else if (usd != null) {
-        sub = '≈ ${_usdFmt.format(usd)}';
+      } else if (totalText != null) {
+        sub = totalText;
         final ch = wallet.tpixChange24h;
-        if (ch != null && ch > -100) {
-          // มูลค่าที่เปลี่ยนวันนี้ = มูลค่าตอนนี้ − มูลค่าเมื่อ 24 ชม.ก่อน (ยอดเท่าเดิม)
-          final delta = usd - usd / (1 + ch / 100);
+        final tpixFiat = wallet.toFiat(wallet.portfolioValueUSD);
+        if (ch != null && ch > -100 && tpixFiat != null && tpixFiat > 0) {
+          // มูลค่า TPIX ที่เปลี่ยนวันนี้ = มูลค่าตอนนี้ − มูลค่าเมื่อ 24 ชม.ก่อน (ยอดเท่าเดิม)
+          final delta = tpixFiat - tpixFiat / (1 + ch / 100);
           final up = ch >= 0;
-          sub = '${up ? '▲ +' : '▼ −'}${_usdFmt.format(delta.abs())} '
-              '(${ch.abs().toStringAsFixed(2)}%) ${l.t('obs.today')}';
+          sub = '$totalText · ${up ? '▲ +' : '▼ −'}${wallet.formatFiat(delta.abs())} '
+              '(${ch.abs().toStringAsFixed(2)}%)';
           subColor = up ? ObsidianColors.successSoft : ObsidianColors.dangerSoft;
         }
       }
@@ -367,6 +370,7 @@ extension _ObsidianHome on _HomeScreenState {
       // ยอดเหรียญหลักของเชนอื่น — ยังไม่เคยโหลดได้ = "—"
       final known = wallet.chainBalances.containsKey(chain.chainId);
       amount = known ? _obsAmount(wallet.getChainBalance(chain.chainId)) : '—';
+      sub = totalText;
     }
 
     return ChainCardData(
@@ -547,10 +551,10 @@ extension _ObsidianHome on _HomeScreenState {
     String? usd;
     String sub;
     bool stale;
+    final fiat = wallet.toFiat(wallet.nativeValueUsd(chain.chainId));
+    usd = fiat == null ? null : wallet.formatFiat(fiat);
     if (isTpix) {
       amount = wallet.hasBalance ? _obsAmount(wallet.balance) : '—';
-      final v = wallet.portfolioValueUSD;
-      usd = v == null ? null : _usdFmt.format(v);
       final price = wallet.tpixPrice;
       final ch = wallet.tpixChange24h;
       sub = price == null
@@ -569,6 +573,8 @@ extension _ObsidianHome on _HomeScreenState {
       st: st,
       logo: ObsidianChainLogo(art: art, size: 40),
       symbol: chain.symbol,
+      // TPIX native = เหรียญของเรา → มงกุฎ
+      badge: isTpix ? TpixFamilyBadge(chainId: chain.chainId) : null,
       sub: sub,
       amount: amount,
       usd: usd,
@@ -577,23 +583,32 @@ extension _ObsidianHome on _HomeScreenState {
   }
 
   Widget _obsTokenRow(WalletProvider wallet, ChainConfig chain, TokenInfo token, LocaleProvider l, ObsidianStyle st) {
-    final raw = wallet.getTokenBalanceRaw(token.contractAddress);
-    final bal = wallet.getTokenBalance(token.contractAddress);
+    final raw = wallet.getTokenBalanceRaw(token.contractAddress, chainId: token.chainId);
+    final bal = wallet.getTokenBalance(token.contractAddress, chainId: token.chainId);
+    // TPIX/wTPIX ตัวจริง (ดูจากที่อยู่ ไม่ใช่ชื่อ) → โลโก้ TPIX + มงกุฎ/เครื่องหมายถูก
+    final tpixFamily = ChainConfig.isTpixFamily(token.chainId, token.contractAddress);
     // โลโก้ในตัวแอปใช้ได้เฉพาะสัญญาตัวจริงที่รู้จัก — โทเค็นปลอมชื่อ "USDT" ต้องไม่ได้โลโก้ทางการ
     final official = chain.knownTokens.any((k) => k.address.toLowerCase() == token.contractAddress.toLowerCase());
     final bundled = official ? ObsidianLogos.forSymbol(token.symbol) : null;
-    final logo = bundled != null
-        ? ClipOval(child: Image.asset(bundled, width: 40, height: 40, cacheWidth: 96, excludeFromSemantics: true))
-        : TokenAvatar(symbol: token.symbol, logoUrl: wallet.tokenLogo(token), size: 40, color: ObsidianColors.violet);
+    final logo = tpixFamily
+        ? const TpixCoinLogo(size: 40)
+        : bundled != null
+            ? ClipOval(child: Image.asset(bundled, width: 40, height: 40, cacheWidth: 96, excludeFromSemantics: true))
+            : TokenAvatar(symbol: token.symbol, logoUrl: wallet.tokenLogo(token), size: 40, color: ObsidianColors.violet);
+    final fiat = wallet.toFiat(wallet.tokenValueUsd(token));
 
     return _obsAssetRow(
       st: st,
       logo: logo,
       symbol: token.symbol,
       trust: wallet.tokenTrust(token),
+      badge: tpixFamily ? TpixFamilyBadge(chainId: token.chainId) : null,
       sub: token.name,
       amount: raw == null ? '—' : _obsAmount(bal),
-      staleLabel: wallet.isTokenBalanceStale(token.contractAddress) ? l.t('token.balanceStale') : null,
+      usd: fiat == null ? null : wallet.formatFiat(fiat),
+      staleLabel: wallet.isTokenBalanceStale(token.contractAddress, chainId: token.chainId)
+          ? l.t('token.balanceStale')
+          : null,
       // แตะ = ส่งเหรียญนี้ (เลือกไว้ให้) · กดค้าง = ลบ (มีกล่องยืนยันเสมอ)
       onTap: token.chainId == TpixChain.chainId
           ? () => _obsOpen(SendScreen(initialTokenAddress: token.contractAddress))
@@ -619,6 +634,7 @@ extension _ObsidianHome on _HomeScreenState {
     String? usd,
     String? staleLabel,
     TokenTrust? trust,
+    Widget? badge, // ป้ายของเหรียญ TPIX ตัวจริง — แทนป้ายความน่าเชื่อถือทั่วไป
     VoidCallback? onTap,
     VoidCallback? onLongPress,
   }) {
@@ -649,7 +665,10 @@ extension _ObsidianHome on _HomeScreenState {
                         style: st.ui(fontSize: 15, fontWeight: FontWeight.w500, color: ObsidianColors.text),
                       ),
                     ),
-                    if (trust != null && trust != TokenTrust.unverified) ...[
+                    if (badge != null) ...[
+                      const SizedBox(width: 4),
+                      badge,
+                    ] else if (trust != null && trust != TokenTrust.unverified) ...[
                       const SizedBox(width: 4),
                       TokenTrustIcon(trust: trust),
                     ],

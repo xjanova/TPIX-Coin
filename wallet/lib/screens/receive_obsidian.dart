@@ -95,7 +95,7 @@ class _ObsidianReceiveViewState extends State<ObsidianReceiveView> {
     }
     for (final t in w.activeTokens) {
       final key = 'token:${t.chainId}:${t.contractAddress.toLowerCase()}';
-      values[key] = w.getTokenBalanceRaw(t.contractAddress);
+      values[key] = w.getTokenBalanceRaw(t.contractAddress, chainId: t.chainId);
       sources[key] = _Source(t.symbol, t.decimals, (s) => _tokenLogo(w, t, s));
     }
     return (values, sources);

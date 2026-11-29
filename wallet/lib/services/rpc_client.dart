@@ -18,7 +18,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HandshakeException, HttpException, SocketException;
+import 'dart:io' show HttpException, SocketException, TlsException;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -90,8 +90,17 @@ class RpcClient {
   /// ถ้า URL เป็นของเชนที่รู้จัก → ได้ลิสต์สำรองของเชนนั้นด้วย
   static RpcClient forUrl(String rpcUrl, {int? chainId}) {
     for (final chain in ChainConfig.all) {
-      if (chain.rpcUrls.contains(rpcUrl) || chain.chainId == chainId) {
+      if (chain.rpcUrls.contains(rpcUrl)) {
+        // URL ของเชนหนึ่ง แต่ขอเซ็นให้อีกเชน = ส่งผิดเชน (nonce/gas คนละเชน) — หยุดเลย
+        if (chainId != null && chain.chainId != chainId) {
+          throw ArgumentError('rpcUrl belongs to chain ${chain.chainId}, not $chainId');
+        }
         return forChain(chain);
+      }
+    }
+    if (chainId != null) {
+      for (final chain in ChainConfig.all) {
+        if (chain.chainId == chainId) return forChain(chain);
       }
     }
     // URL นอกลิสต์ — แคชไว้ด้วย ไม่งั้นเปิด http.Client ใหม่ทิ้งไว้ทุกครั้งที่เรียก
@@ -194,12 +203,16 @@ class RpcClient {
       return const _Transport('timeout');
     } on SocketException {
       return const _Transport('socket');
-    } on HandshakeException {
+    } on TlsException {
+      // TlsException ครอบ HandshakeException + error TLS อื่น — ทุกแบบควรสลับไป RPC สำรอง
       return const _Transport('tls');
     } on HttpException {
       return const _Transport('http exception');
     } on http.ClientException {
       return const _Transport('client exception');
+    } on FormatException {
+      // URL เสีย (Uri.parse) — ลองตัวสำรองต่อ ไม่หลุดเป็น exception ดิบ
+      return const _Transport('bad url');
     }
   }
 

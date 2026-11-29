@@ -103,6 +103,49 @@ class ChainConfig {
   /// USDT บน TPIX Chain (สัญญาหลัง re-genesis — 6 ทศนิยมเหมือน USDT ตัวจริง)
   static const tpixUsdtAddress = '0x0A4Ee87551eF041f3EecFBBfdcfFC1B46a4878f1';
 
+  /// Wrapped TPIX — ที่อยู่เดียวกันทั้งบน TPIX Chain (WTPIX, WETH9) และ BSC (wTPIX BEP-20 ของสะพาน)
+  /// ตรวจสดบนเชน 2026-11-29: ทั้งสองตัว 18 ทศนิยม ชื่อ "Wrapped TPIX"
+  /// ★ ที่อยู่ซ้ำข้ามเชน → ทุกที่ที่เก็บยอด/สถานะโทเค็นต้องใช้คีย์ chainId + ที่อยู่ ([TokenInfo.keyOf])
+  static const wtpixAddress = '0x0A3dB168aF6b85e61D81CA78C608BDadAC832DFF';
+
+  /// เชนที่มี wTPIX (เหรียญ TPIX ของเราบนเชนนั้น)
+  static const wtpixChainIds = {4289, 56};
+
+  /// โทเค็นที่ทุกกระเป๋าได้อัตโนมัติ (เพิ่มครั้งเดียวต่อกระเป๋า ลบเองแล้วไม่โผล่กลับ)
+  /// = เหรียญ TPIX ของเราบนเชนนั้น (wTPIX) + USDT · TPIX native แสดงเป็นแถวเหรียญหลักอยู่แล้ว
+  static List<TokenDef> autoTokensFor(int chainId) {
+    final chain = byId(chainId);
+    if (chain.chainId != chainId) return const [];
+    final usdt = chain.knownTokens.where((t) => t.symbol == 'USDT');
+    return [
+      if (wtpixChainIds.contains(chainId))
+        TokenDef(
+          address: wtpixAddress,
+          name: 'Wrapped TPIX',
+          symbol: chainId == 4289 ? 'WTPIX' : 'wTPIX',
+          decimals: 18,
+        ),
+      ...usdt,
+    ];
+  }
+
+  /// เหรียญตระกูล TPIX (TPIX native บน TPIX Chain หรือ wTPIX ตัวจริงของเรา)
+  /// ใช้ตัดสินป้ายมงกุฎ/ยืนยัน และราคา (= ราคา TPIX) — ดูที่อยู่ ไม่ดูชื่อ (ชื่อปลอมได้)
+  static bool isTpixFamily(int chainId, String address) {
+    final a = address.toLowerCase();
+    if (chainId == 4289 && a == TokenDef.nativeAddress) return true;
+    return wtpixChainIds.contains(chainId) && a == wtpixAddress.toLowerCase();
+  }
+
+  /// USDT/USDC ตัวทางการของเชนนั้น (ไม่ใช่สัญญาที่ตั้งชื่อเลียนแบบ)
+  static bool isOfficialStable(int chainId, String address) {
+    final a = address.toLowerCase();
+    return byId(chainId).chainId == chainId &&
+        byId(chainId).knownTokens.any(
+              (t) => (t.symbol == 'USDT' || t.symbol == 'USDC') && t.address.toLowerCase() == a,
+            );
+  }
+
   // --- TPIX Chain ---
   static const tpix = ChainConfig(
     chainId: 4289,

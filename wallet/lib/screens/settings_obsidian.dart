@@ -62,6 +62,15 @@ extension _ObsidianSettings on _SettingsScreenState {
                   onTap: () => _obsPickLanguage(l),
                 ),
                 ObsidianListRow(
+                  leading: const SizedBox.square(
+                    dimension: 32,
+                    child: Center(child: Icon(Icons.currency_exchange_rounded, size: 22, color: ObsidianColors.chrome)),
+                  ),
+                  title: l.t('settings.currency'),
+                  value: '${wallet.fiatCurrency.code} ${wallet.fiatCurrency.symbol}',
+                  onTap: () => _obsPickCurrency(l),
+                ),
+                ObsidianListRow(
                   icon: ObsidianIcons.theme,
                   title: l.t('settings.theme'),
                   value: l.isThai ? bundle.nameTh : bundle.nameEn,
@@ -368,6 +377,42 @@ extension _ObsidianSettings on _SettingsScreenState {
             ObsidianListGroup(dividerIndent: 14, children: [
               option('th', 'ไทย'),
               option('en', 'English'),
+            ]),
+          ],
+        );
+      },
+    );
+  }
+
+  /// สกุลเงินที่ใช้แสดงมูลค่า (การ์ดเชน / แถวเหรียญ) — ค่าเริ่มต้นบาท
+  void _obsPickCurrency(LocaleProvider l) {
+    final wallet = context.read<WalletProvider>();
+    ObsidianModalSheet.show<void>(
+      context,
+      builder: (sheetCtx) {
+        final current = wallet.fiatCurrency.code;
+        return ObsidianModalSheet(
+          title: l.t('settings.chooseCurrency'),
+          children: [
+            ObsidianListGroup(dividerIndent: 14, children: [
+              for (final c in FiatService.supported)
+                ObsidianListRow(
+                  leading: SizedBox(
+                    width: 36,
+                    child: Text(c.symbol,
+                        textAlign: TextAlign.center,
+                        style: ObsidianStyle.of(sheetCtx).number(fontSize: 15, color: ObsidianColors.textSec)),
+                  ),
+                  title: '${c.code} · ${c.name(l.isThai)}',
+                  chevron: false,
+                  trailing: c.code == current
+                      ? const Icon(Icons.check_rounded, size: 20, color: ObsidianColors.cyan)
+                      : null,
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    if (c.code != current) wallet.setFiatCurrency(c.code);
+                  },
+                ),
             ]),
           ],
         );

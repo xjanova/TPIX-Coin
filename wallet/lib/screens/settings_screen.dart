@@ -13,6 +13,7 @@ import '../core/theme_provider.dart';
 import '../core/themes/theme_bundle.dart';
 import '../providers/wallet_provider.dart';
 import '../services/biometric_service.dart';
+import '../services/fiat_service.dart';
 import '../services/wallet_service.dart';
 import 'backup_screen.dart';
 import 'pin_screen.dart';

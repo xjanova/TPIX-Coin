@@ -523,14 +523,13 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
     try {
       final wallet = context.read<WalletProvider>();
-      // Max uint256 approval
-      final maxApproval = BigInt.parse(
-        'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
-        radix: 16,
-      );
+      // อนุมัติเท่ายอดที่จะ swap เท่านั้น (เหมือนฝั่ง TPIX DEX) — ไม่ใช่ MaxUint256
+      // อนุมัติไม่จำกัด = ถ้า router มีช่องโหว่วันหลัง ดูดเหรียญนี้ได้ทั้งกระเป๋า
+      final amountIn = SwapService.parseAmount(_amountController.text.trim(), tokenIn.decimals);
+      if (amountIn <= BigInt.zero) return;
 
       // Build ERC-20 approve calldata
-      final approveData = SwapService.buildApproveData(router, maxApproval);
+      final approveData = SwapService.buildApproveData(router, amountIn);
 
       // Get gas price for this chain
       final gasPrice = await SwapService.getGasPrice(chain);

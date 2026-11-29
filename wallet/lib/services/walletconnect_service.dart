@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
@@ -816,8 +817,17 @@ class WalletConnectService extends ChangeNotifier {
     final List<dynamic> paramList = params is List ? params : [params];
     if (paramList.length < 2) throw const _WcRequestError(-32602, 'Invalid params');
 
-    final typedDataStr = paramList[1].toString();
-    return wallet.signPersonalMessage(typedDataStr);
+    // เซ็น "ข้อความเดียวกับที่โชว์บนการ์ด" (WcRequestView ใช้ jsonEncode) —
+    // เดิมใช้ toString() กับ Map ได้ {a: b} คนละไบต์กับที่ผู้ใช้กดยืนยัน
+    final data = paramList[1];
+    final typedDataStr = data is String ? data : jsonEncode(data);
+    // ผูกกับกระเป๋าที่เว็บขอ เหมือน personal_sign — สลับกระเป๋าระหว่างนั้น = ไม่เซ็น
+    final addr = paramList[0];
+    final expected = addr is String && RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(addr) ? addr : null;
+    return wallet.signPersonalMessageBytes(
+      Uint8List.fromList(utf8.encode(typedDataStr)),
+      expectedAddress: expected,
+    );
   }
 
   // ================================================================

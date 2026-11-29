@@ -41,6 +41,11 @@ class Units {
       if (text.contains('.') || commas > 1) {
         return const ParsedAmount.fail(AmountError.invalid);
       }
+      // "1,500" อาจหมายถึงหนึ่งพันห้าร้อย (คั่นหลักพัน) ไม่ใช่ 1.5 — กำกวม ไม่เดา
+      // ตัวเลขหลังจุลภาคพอดี 3 หลัก = ปฏิเสธ ให้ผู้ใช้พิมพ์ใหม่ด้วยจุด
+      if (RegExp(r'^\d+,\d{3}$').hasMatch(text)) {
+        return const ParsedAmount.fail(AmountError.invalid);
+      }
       text = text.replaceFirst(',', '.');
     }
 
