@@ -25,6 +25,12 @@ import '../widgets/token_selector.dart';
 // หน้าแลกธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
 part 'swap_obsidian.dart';
 
+/// ขั้นอนุมัติ/สวอปบนเชนอื่นไม่สำเร็จ — [key] = ข้อความตามภาษาแอป (ห้ามโชว์ "Exception: ..." ดิบ)
+class _SwapStepException implements Exception {
+  final String key;
+  const _SwapStepException(this.key);
+}
+
 class SwapScreen extends StatefulWidget {
   const SwapScreen({super.key});
 
@@ -54,6 +60,25 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
   // Balances
   BigInt _balanceIn = BigInt.zero;
   bool _loadingBalance = false;
+
+  /// gas สูงสุดของธุรกรรมสวอป (ตัวส่งใช้ค่านี้ตรง ๆ และตรวจว่ายอดเหรียญหลักพอจ่าย)
+  static const int _swapGasLimit = 300000;
+
+  /// ค่าแก๊สที่ปุ่ม MAX กันไว้ (เหรียญหลักบนเชนที่เสียแก๊ส) = ราคาแก๊สตอนโหลดยอด × [_swapGasLimit] + 20%
+  /// null = ยังไม่รู้ราคาแก๊ส → กันขั้นต่ำ 0.005 แบบเดิม · เป็นของเชน+เหรียญเดียวกับ [_balanceIn] เสมอ
+  BigInt? _gasReserveWei;
+
+  /// [_balanceIn] กับ [_gasReserveWei] เป็นของเชน+เหรียญไหน ('chainId:token') — null = ยังไม่เคยโหลดได้
+  /// สลับเชน/เหรียญแล้วยังโหลดไม่เสร็จหรือโหลดพลาด = ไม่รู้ยอด ("—") ห้ามใช้ยอด/ค่าแก๊สของเหรียญเก่า
+  String? _balanceFor;
+
+  static String _balanceKeyOf(ChainConfig chain, TokenDef token) => '${chain.chainId}:${token.address.toLowerCase()}';
+
+  /// ยอดที่มีอยู่เป็นของเชน+เหรียญที่เลือกอยู่ตอนนี้
+  bool get _balanceKnown {
+    final tokenIn = _tokenIn;
+    return tokenIn != null && _balanceFor == _balanceKeyOf(_chain, tokenIn);
+  }
 
   /// เลขรอบของการโหลดยอด + allowance — สลับเชน/เหรียญระหว่างรอ ผลของเหรียญเก่าห้ามทับของใหม่
   int _balanceRequestId = 0;
@@ -215,6 +240,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     setState(() => _loadingBalance = true);
     BigInt? balance;
     BigInt? allowance;
+    BigInt? gasReserve;
     try {
       balance = tokenIn.isNative
           ? await SwapService.getNativeBalance(chain, address)
@@ -227,12 +253,24 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
           ownerAddress: address,
         );
       }
+      // ปุ่ม MAX ของเหรียญหลัก: กันค่าแก๊สตามราคาจริงของเชนนี้ — ค่าตายตัว 0.005 ไม่พอบน Polygon
+      // (~30 gwei × 300k gas ≈ 0.009 POL) ตัวส่งปฏิเสธว่าแก๊สไม่พอทุกครั้งที่กด MAX
+      if (tokenIn.isNative && !chain.isGasless) {
+        final price = await SwapService.getGasPrice(chain);
+        if (price > BigInt.zero) {
+          gasReserve = price * BigInt.from(_swapGasLimit) * BigInt.from(12) ~/ BigInt.from(10);
+        }
+      }
     } catch (_) {}
     if (!mounted) return;
     if (requestId != _balanceRequestId) return; // รอบใหม่กว่าจะปิดสถานะโหลดเอง
     setState(() {
-      // ดึงไม่ได้ → คงค่าเดิม (ห้ามทับด้วย 0)
-      if (balance != null) _balanceIn = balance;
+      // ดึงไม่ได้ → คงค่าเดิม (ห้ามทับด้วย 0) — ค่าเดิมใช้ได้ต่อเฉพาะเมื่อเป็นของเชน+เหรียญนี้ ([_balanceKnown])
+      if (balance != null) {
+        _balanceIn = balance;
+        _balanceFor = _balanceKeyOf(chain, tokenIn);
+        _gasReserveWei = gasReserve; // ของเชน/เหรียญชุดนี้เท่านั้น ไม่รู้ = ใช้ขั้นต่ำ
+      }
       if (allowance != null) _allowance = allowance;
       _loadingBalance = false;
     });
@@ -518,15 +556,16 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     final chain = _chain;
     final router = chain.dexRouterAddress;
     if (_busy || tokenIn == null || router == null) return;
+    // อนุมัติเท่ายอดที่จะ swap เท่านั้น (เหมือนฝั่ง TPIX DEX) — ไม่ใช่ MaxUint256
+    // อนุมัติไม่จำกัด = ถ้า router มีช่องโหว่วันหลัง ดูดเหรียญนี้ได้ทั้งกระเป๋า
+    // อ่านจำนวนก่อนตั้งสถานะ "กำลังอนุมัติ" — เดิมจำนวนไม่ผ่านแล้ว return กลางทาง ปุ่มหมุนค้าง
+    final amountIn = _parseAmountOrWarn(tokenIn);
+    if (amountIn == null) return;
     setState(() => _isApproving = true);
     SynthService.playTap();
 
     try {
       final wallet = context.read<WalletProvider>();
-      // อนุมัติเท่ายอดที่จะ swap เท่านั้น (เหมือนฝั่ง TPIX DEX) — ไม่ใช่ MaxUint256
-      // อนุมัติไม่จำกัด = ถ้า router มีช่องโหว่วันหลัง ดูดเหรียญนี้ได้ทั้งกระเป๋า
-      final amountIn = SwapService.parseAmount(_amountController.text.trim(), tokenIn.decimals);
-      if (amountIn <= BigInt.zero) return;
 
       // Build ERC-20 approve calldata
       final approveData = SwapService.buildApproveData(router, amountIn);
@@ -540,7 +579,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         chainId: chain.chainId,
         toAddress: tokenIn.address,
         data: approveData,
-        gasPrice: gasPrice,
+        // ดึงราคาแก๊สไม่ได้ (0) = ให้ตัวส่งถามโหนดเอง — ส่งราคา 0 บนเชนที่เสียแก๊ส โหนดปฏิเสธ
+        gasPrice: gasPrice > BigInt.zero ? gasPrice : null,
         maxGas: 60000, // ERC-20 approve typically costs ~46K gas
       );
 
@@ -569,23 +609,60 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
             SynthService.playSendSuccess();
           }
         } else {
-          throw Exception(status == 'failed' ? 'Approval transaction failed' : 'Approval timed out');
+          throw _SwapStepException(status == 'failed' ? 'swap.err.approvalReverted' : 'swap.err.approvalPending');
         }
       }
     } catch (e) {
       if (mounted) {
         final l = context.read<LocaleProvider>();
         SynthService.playError();
-        final errMsg = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${l.t('swap.approvalFailed')}: $errMsg'),
+            content: Text('${l.t('swap.approvalFailed')}: ${_classicErrorText(e, l, chain)}'),
             backgroundColor: AppTheme.danger,
           ),
         );
         setState(() => _isApproving = false);
+        _loadBalance(); // อนุมัติอาจยืนยันทีหลัง (รอเกินเวลา) — อ่าน allowance ใหม่ ไม่ให้กดอนุมัติซ้ำ
       }
     }
+  }
+
+  /// จำนวนที่พิมพ์ → หน่วยย่อย (BigInt) แบบเดียวกับหน้าโอน · ทศนิยมเกินที่เหรียญรองรับ = แจ้ง
+  /// ไม่ตัดทิ้งเงียบ ๆ (เดิมสวอป/อนุมัติยอดน้อยกว่าที่กล่องยืนยันโชว์) · ไม่ผ่าน = null
+  BigInt? _parseAmountOrWarn(TokenDef token) {
+    final parsed = Units.parse(_amountController.text, token.decimals);
+    if (parsed.value != null) return parsed.value;
+    if (parsed.error == AmountError.tooManyDecimals) {
+      final l = context.read<LocaleProvider>();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(l
+              .t('send.tooManyDecimals')
+              .replaceAll('{symbol}', token.symbol)
+              .replaceAll('{n}', '${token.decimals}')),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+    }
+    return null;
+  }
+
+  /// ข้อผิดพลาดของสวอป/อนุมัติบน BSC/Polygon/Ethereum → ข้อความตามภาษาแอป
+  /// (เดิมโชว์ข้อความอังกฤษดิบ และเน็ตล่มบน BSC ขึ้นว่าต่อ TPIX Chain ไม่ได้)
+  String _classicErrorText(Object e, LocaleProvider l, ChainConfig chain) {
+    if (e is _SwapStepException) return l.t(e.key);
+    if (e is RpcUnavailableException) return l.t('swap.err.unreachable').replaceAll('{chain}', chain.name);
+    if (e is WalletChangedException) return l.t('send.errWalletChanged');
+    if (e is InsufficientGasException) return l.t('send.errGas');
+    if (e is RpcException) {
+      final m = e.message.toLowerCase();
+      if (m.contains('insufficient funds') || m.contains('exceeds balance')) {
+        return l.t('send.insufficientBalance');
+      }
+      if (m.contains('revert')) return l.t('swap.tpix.err.reverted');
+    }
+    return l.t('swap.tpix.err.generic');
   }
 
   Future<void> _executeSwap() async {
@@ -601,8 +678,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
     final amountStr = _amountController.text.trim();
     if (amountStr.isEmpty) return;
-    final amountIn = SwapService.parseAmount(amountStr, tokenIn.decimals);
-    if (amountIn <= BigInt.zero || amountIn > _balanceIn) return;
+    final amountIn = _parseAmountOrWarn(tokenIn);
+    if (amountIn == null || !_balanceKnown || amountIn > _balanceIn) return;
 
     // Confirm dialog — "รับขั้นต่ำ" ที่ผู้ใช้เห็น = amountOutMin ที่ส่งจริง
     final confirmed = await _showConfirmDialog(amountStr, amountIn, quote, slippage);
@@ -640,8 +717,9 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         data: swapData,
         // For native→token swaps, send the native value with the tx
         value: isFromNative ? amountIn : null,
-        gasPrice: gasPrice,
-        maxGas: 300000, // DEX swaps typically cost 150K-250K gas
+        // ดึงราคาแก๊สไม่ได้ (0) = ให้ตัวส่งถามโหนดเอง — ส่งราคา 0 บนเชนที่เสียแก๊ส โหนดปฏิเสธ
+        gasPrice: gasPrice > BigInt.zero ? gasPrice : null,
+        maxGas: _swapGasLimit, // DEX swaps typically cost 150K-250K gas
       );
 
       // Wait for confirmation (poll up to 60s)
@@ -677,7 +755,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
           signFn: wallet.signPersonalMessage,
         );
       } else if (status == 'failed') {
-        throw Exception('Swap transaction reverted on-chain');
+        throw const _SwapStepException('swap.tpix.err.reverted');
       } else {
         // Still pending after 60s — show tx hash so user can track
         SynthService.playSendSuccess();
@@ -687,10 +765,9 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       if (mounted) {
         final l = context.read<LocaleProvider>();
         SynthService.playError();
-        final errMsg = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${l.t('swap.failed')}: $errMsg'),
+            content: Text('${l.t('swap.failed')}: ${_classicErrorText(e, l, chain)}'),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -982,17 +1059,21 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     );
   }
 
-  /// ยอดสูงสุดที่กรอกได้ — เหรียญหลักของเชนที่มีค่าแก๊สเผื่อไว้ ~0.005 สำหรับค่าแก๊ส
-  String _maxAmountText() {
-    final formattedBalance = SwapService.formatAmount(_balanceIn, _tokenIn?.decimals ?? 18);
-    // Reserve gas for native token swaps on non-gasless chains
-    double maxAmount = formattedBalance;
-    if (_tokenIn != null && _tokenIn!.isNative && !_chain.isGasless) {
-      // Reserve ~0.005 native token for gas (covers most swap gas costs)
-      const gasReserve = 0.005;
-      maxAmount = (formattedBalance - gasReserve).clamp(0.0, formattedBalance);
+  /// ยอดสูงสุดที่กรอกได้ — เหรียญหลักบนเชนที่เสียแก๊สหักค่าแก๊สที่กันไว้ (คิดเป็น BigInt ไม่ผ่าน double)
+  /// ค่าแก๊ส = ราคาจริงตอนโหลดยอด ([_gasReserveWei]) แต่ไม่ต่ำกว่า 0.005 แบบเดิม
+  /// null = ยังไม่รู้ยอดของเชน+เหรียญที่เลือก (เพิ่งสลับ/โหลดพลาด) → ปุ่ม MAX ไม่ทำอะไร
+  String? _maxAmountText() {
+    final tokenIn = _tokenIn;
+    if (tokenIn == null || !_balanceKnown) return null;
+    final decimals = tokenIn.decimals;
+    var max = _balanceIn;
+    if (tokenIn.isNative && !_chain.isGasless) {
+      final floor = BigInt.from(5) * BigInt.from(10).pow(decimals > 3 ? decimals - 3 : 0);
+      final live = _gasReserveWei;
+      final reserve = live != null && live > floor ? live : floor;
+      max = max > reserve ? max - reserve : BigInt.zero;
     }
-    return maxAmount.toStringAsFixed(8);
+    return Units.format(max, decimals);
   }
 
   Widget _buildFromCard(LocaleProvider l) {
@@ -1000,9 +1081,10 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     final tokenIn = tpix ? _tpix.from : _tokenIn;
     final formattedBalance = SwapService.formatAmount(_balanceIn, _tokenIn?.decimals ?? 18);
     // โหมด TPIX: ยอดเป็น BigInt ตรงตัว · อ่านไม่ได้ = "—" (ไม่ใช่ 0)
+    // เชนอื่น: ยอดของเชน+เหรียญก่อนหน้า (ยังโหลดใหม่ไม่เสร็จ/โหลดพลาด) ก็ "—" เหมือนกัน
     final tpixBalance = _tpix.balanceIn;
     final balanceText = !tpix
-        ? formattedBalance.toStringAsFixed(4)
+        ? (_balanceKnown ? formattedBalance.toStringAsFixed(4) : '—')
         : (tpixBalance == null || tokenIn == null
               ? '—'
               : TpixDexMath.display(tpixBalance, tokenIn.decimals, maxFraction: 4));
@@ -1040,8 +1122,10 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
                         : tpix
                         ? _onTpixMax
                         : () {
-                            _amountController.text = _maxAmountText();
-                            _onAmountChanged(_amountController.text);
+                            final max = _maxAmountText();
+                            if (max == null) return;
+                            _amountController.text = max;
+                            _onAmountChanged(max);
                           },
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1599,9 +1683,12 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     final hasAmount = amountStr.isNotEmpty;
     final amountIn = hasAmount ? SwapService.parseAmount(amountStr, _tokenIn?.decimals ?? 18) : BigInt.zero;
     final hasQuote = _quoteAmount != null && _quoteAmount! > BigInt.zero;
-    final hasSufficientBalance = amountIn <= _balanceIn && amountIn > BigInt.zero;
+    // ยังไม่รู้ยอดของเชน+เหรียญนี้ → ไม่ขึ้นว่า "ยอดไม่พอ" (ยังไม่รู้จริง) แต่ปุ่มปิดจนกว่ายอดมา
+    final balanceKnown = _balanceKnown;
+    final hasSufficientBalance = !balanceKnown || (amountIn <= _balanceIn && amountIn > BigInt.zero);
     // ยอด/allowance ของเหรียญที่เพิ่งเลือกยังโหลดไม่เสร็จ = ยังเชื่อค่าไม่ได้ (กันแลกเกินยอด/อนุมัติซ้ำเสียค่าแก๊ส)
-    final canSwap = hasAmount && hasQuote && hasSufficientBalance && !_busy && !_isQuoting && !_loadingBalance;
+    final canSwap =
+        hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
 
     String buttonText;
     Color buttonColor;
@@ -1618,7 +1705,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     } else if (_needsApproval) {
       buttonText = _isApproving ? l.t('swap.approving') : '${l.t('swap.approve')} ${_tokenIn!.symbol}';
       buttonColor = AppTheme.accent;
-      onTap = _busy || _loadingBalance ? null : _approve;
+      onTap = _busy || _loadingBalance || !balanceKnown ? null : _approve;
     } else {
       buttonText = _isSwapping ? l.t('swap.swapping') : l.t('swap.button');
       buttonColor = AppTheme.primary;

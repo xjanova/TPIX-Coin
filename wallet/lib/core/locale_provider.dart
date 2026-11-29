@@ -718,6 +718,9 @@ class LocaleProvider extends ChangeNotifier {
       'bridge.wtpix.state.awaiting_liquidity': 'รอสะพานเติมค่าแก๊ส/เงินหนุน — จะทำต่อเองอัตโนมัติ',
       'swap.failed': 'สวอปล้มเหลว',
       'swap.approvalFailed': 'อนุมัติล้มเหลว',
+      'swap.err.unreachable': 'เชื่อมต่อเครือข่าย {chain} ไม่ได้ชั่วคราว ลองใหม่อีกครั้ง',
+      'swap.err.approvalPending': 'การอนุมัติยังไม่ยืนยันบนเชน — รอสักครู่แล้วลองสวอปอีกครั้ง',
+      'swap.err.approvalReverted': 'ธุรกรรมอนุมัติล้มบนเชน ลองใหม่อีกครั้ง',
 
       // obsidian: swap/bridge — หน้าแลก / บริดจ์ / เพิ่มโทเค็น / dApp ของธีม Obsidian
       'obs.back': 'ย้อนกลับ',
@@ -1740,6 +1743,9 @@ class LocaleProvider extends ChangeNotifier {
       'bridge.wtpix.state.awaiting_liquidity': 'Waiting for the bridge to top up — it continues automatically',
       'swap.failed': 'Swap failed',
       'swap.approvalFailed': 'Approval failed',
+      'swap.err.unreachable': 'Could not reach {chain} right now — please try again',
+      'swap.err.approvalPending': 'The approval is not confirmed on-chain yet — wait a moment, then try the swap again',
+      'swap.err.approvalReverted': 'The approval transaction failed on-chain — please try again',
 
       // obsidian: swap/bridge — Obsidian swap / bridge / add token / dApp screens
       'obs.back': 'Back',
