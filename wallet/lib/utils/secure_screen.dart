@@ -1,0 +1,110 @@
+/// TPIX Wallet — กันแคปจอ/อัดจอ/ภาพย่อในตัวสลับแอป ระหว่างหน้าที่แสดงหรือรับ 12 คำ/กุญแจส่วนตัว
+///
+/// Android: FLAG_SECURE — ระบบไม่ยอมให้แคปจอ/อัดจอ (ได้ภาพดำ) และภาพย่อใน recents เป็นจอว่าง
+/// iOS: ระบบไม่มีทางกันแคปจอ ทำได้ 3 อย่าง
+///   - แอปไม่ active (ตัวสลับแอป / ศูนย์ควบคุม) → ฉากทึบบังทั้งจอ ภาพใน app switcher ไม่มีคำ
+///   - จอถูกอัด/มิเรอร์ (UIScreen.isCaptured) → ฉากทึบบังจนกว่าจะเลิกอัด
+///   - แคปจอไปแล้ว → native เรียก `screenshotTaken` → หน้าลับที่อยู่บนสุดขึ้นคำเตือน
+///
+/// นับจำนวนหน้า: หน้าลับซ้อนกันสองหน้า → ยังกันอยู่จนหน้าสุดท้ายปิด
+/// ทุกการเรียก native อยู่ใน try/catch — เทสต์วิดเจ็ตและแพลตฟอร์มอื่นไม่มีฝั่ง native
+/// (MissingPluginException) หน้าลับต้องเปิดได้ตามปกติเสมอ
+///
+/// ฝั่ง native: android/app/src/main/kotlin/com/xmanstudio/tpix_wallet/MainActivity.kt
+///             ios/Runner/AppDelegate.swift
+///
+/// Developed by Xman Studio
+library;
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../core/locale_provider.dart';
+import '../core/theme.dart';
+
+class SecureScreen {
+  SecureScreen._();
+
+  static const MethodChannel _channel = MethodChannel('tpix_wallet/secure_screen');
+
+  /// จำนวนหน้าลับที่เปิดอยู่
+  static int _holders = 0;
+  static bool _listening = false;
+
+  /// ตัวเตือนเมื่อแคปจอของแต่ละหน้า — ตัวท้ายสุด = หน้าที่เปิดล่าสุด (อยู่บนสุด)
+  static final List<VoidCallback> _screenshotWarnings = [];
+
+  static bool get isEnabled => _holders > 0;
+
+  static void enable() {
+    _listen();
+    _holders++;
+    if (_holders == 1) unawaited(_setSecure(true));
+  }
+
+  static void disable() {
+    if (_holders == 0) return;
+    _holders--;
+    if (_holders == 0) unawaited(_setSecure(false));
+  }
+
+  static Future<void> _setSecure(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setSecure', <String, Object>{'enabled': enabled});
+    } catch (_) {
+      // MissingPluginException (เทสต์ / แพลตฟอร์มที่ไม่มีฝั่ง native) หรือ PlatformException
+      // — ห้ามโยนต่อ หน้าลับต้องเปิด/ปิดได้ตามปกติ
+    }
+  }
+
+  static void _listen() {
+    if (_listening) return;
+    try {
+      _channel.setMethodCallHandler(_onNativeCall);
+      _listening = true;
+    } catch (_) {
+      // ยังไม่มี binding — ไม่มีคำเตือนแคปจอ ส่วนอื่นทำงานต่อ
+    }
+  }
+
+  static Future<void> _onNativeCall(MethodCall call) async {
+    if (call.method == 'screenshotTaken' && _screenshotWarnings.isNotEmpty) {
+      _screenshotWarnings.last();
+    }
+  }
+}
+
+/// ใส่ใน State ของหน้าที่แสดงหรือรับ 12 คำ/กุญแจ — เปิดตัวกันตอน initState ปิดตอน dispose
+/// และขึ้นคำเตือนเมื่อ iOS แจ้งว่าผู้ใช้แคปจอ (Android แคปไม่ได้อยู่แล้ว)
+mixin SecureScreenMixin<T extends StatefulWidget> on State<T> {
+  @override
+  void initState() {
+    super.initState();
+    SecureScreen.enable();
+    SecureScreen._screenshotWarnings.add(_warnScreenshot);
+  }
+
+  @override
+  void dispose() {
+    SecureScreen._screenshotWarnings.remove(_warnScreenshot);
+    SecureScreen.disable();
+    super.dispose();
+  }
+
+  void _warnScreenshot() {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    final l = context.read<LocaleProvider>();
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(l.t('backup.screenshotWarning')),
+        backgroundColor: AppTheme.danger,
+        duration: const Duration(seconds: 8),
+      ));
+  }
+}
