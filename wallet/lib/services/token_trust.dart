@@ -201,9 +201,15 @@ class TokenTrustService {
         logoUrl: t.logoUrl ?? listed?.logoUri ?? _builtInLogos(chainId, key).whereType<String>().firstOrNull,
       );
     }
+    // รายการภายนอกลบล้างเหรียญในตัวแอปไม่ได้: ชื่อซ้ำ USDT/USDC/wTPIX/เหรียญหลักของเชน
+    // แต่คนละที่อยู่ = ไม่นับเป็น "ยอมรับแล้ว" (ถ้ารายการถูกแทรกของปลอม ก็ยังโดนจับว่าเลียนแบบ)
+    final reserved = <String>{
+      for (final t in [chain.nativeToken, ...byAddr.values]) ...{skeleton(t.symbol), skeleton(t.name)},
+    }..remove('');
     for (final e in publicList?.tokens ?? const <TokenListEntry>[]) {
-      if (e.chainId != chainId) continue;
-      byAddr.putIfAbsent(e.key, e.toTokenDef);
+      if (e.chainId != chainId || byAddr.containsKey(e.key)) continue;
+      if (reserved.contains(skeleton(e.symbol)) || reserved.contains(skeleton(e.name))) continue;
+      byAddr[e.key] = e.toTokenDef();
     }
     return byAddr.values.toList();
   }
