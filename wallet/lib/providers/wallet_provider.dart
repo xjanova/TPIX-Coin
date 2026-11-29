@@ -761,6 +761,14 @@ class WalletProvider extends ChangeNotifier {
       final result = await _walletService.createWallet(name: name);
       _address = result['address'];
       _clearWalletScopedState();
+      // เพิ่งสร้าง 12 คำชุดใหม่ (เครื่องนี้ไม่เคยมี seed) → ให้สถานะเท่ากับตอนปลดล็อก (unlock เก็บ 12 คำไว้ทั้งรอบ)
+      // หน้าตั้งค่าจึงเปิดสำรอง 12 คำชุดนี้ได้ทันทีหลังใส่ PIN
+      // ★ ไม่ตั้งเวลาล้างแบบ createWallet: ล้างแล้วหน้าตั้งค่าจะบอกว่า "ไม่มี Seed Phrase (นำเข้าด้วยคีย์)"
+      //   จนกว่าจะปลดล็อกใหม่ ทั้งที่ผู้ใช้อาจยังจดคำชุดใหม่ไม่เสร็จ
+      if (result['freshSeed'] == 'true') {
+        _mnemonicClearTimer?.cancel();
+        _mnemonic = result['mnemonic'];
+      }
       await _walletService.persistWallets(); // Save wallet list (PIN already set)
       await refreshBalance();
       await loadTxHistory();

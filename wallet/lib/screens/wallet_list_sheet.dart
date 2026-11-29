@@ -7,6 +7,7 @@ import '../core/themes/theme_bundle.dart';
 import '../models/wallet_info.dart';
 import '../providers/wallet_provider.dart';
 import '../services/synth_service.dart';
+import 'backup_screen.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/obsidian/obsidian_list_group.dart';
 import '../widgets/obsidian/obsidian_sheet_frame.dart';
@@ -523,7 +524,7 @@ class WalletListSheet extends StatelessWidget {
 
     try {
       SynthService.playTap();
-      await wallet.addWallet(name: name.isEmpty ? null : name);
+      final result = await wallet.addWallet(name: name.isEmpty ? null : name);
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -531,6 +532,50 @@ class WalletListSheet extends StatelessWidget {
             backgroundColor: AppTheme.success,
             duration: const Duration(seconds: 2),
           ),
+        );
+      }
+      // เครื่องนี้ไม่เคยมี 12 คำ (เช่นเริ่มจากนำเข้ากุญแจส่วนตัว) → แอปเพิ่งสร้างชุดใหม่ให้กระเป๋าใบนี้
+      // ต้องบอกและพาไปจดก่อนใช้ ไม่งั้นผู้ใช้ไม่รู้ว่ามี seed ใหม่ ทำมือถือหาย = กู้ไม่ได้
+      final mnemonic = result['mnemonic'];
+      if (result['freshSeed'] == 'true' && mnemonic != null && context.mounted) {
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) {
+            final dc = AppColors.of(ctx);
+            return AlertDialog(
+              backgroundColor: dc.card,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TpixRadius.lg)),
+              title: Text(l.t('wallets.newSeedTitle'), style: TextStyle(color: dc.text, fontSize: 18)),
+              content: Text(l.t('wallets.newSeedBody'), style: TextStyle(color: dc.textMuted, fontSize: 14, height: 1.5)),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(l.t('wallets.newSeedShow'),
+                      style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            );
+          },
+        );
+        if (!context.mounted) return;
+        // ดู 12 คำ = ยืนยันตัวตนก่อนเสมอ เหมือนหน้าตั้งค่า — ไม่งั้นคนที่ถือเครื่องตอนแอปปลดล็อกอยู่
+        // กด "เพิ่มกระเป๋า" แล้วเห็น 12 คำชุดใหม่ได้เลย (กระเป๋า HD ทุกใบที่สร้างต่อจากนี้ใช้คำชุดนี้)
+        // ไม่ผ่าน/ยกเลิก = ไม่โชว์ บอกว่าเปิดดูทีหลังได้ที่หน้าตั้งค่า
+        final authed = await authorizeTransaction(context, reason: l.t('wallets.newSeedAuthReason'));
+        if (!context.mounted) return;
+        if (!authed) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(l.t('wallets.newSeedLater')),
+              backgroundColor: AppTheme.warm,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+          return;
+        }
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => BackupScreen(mnemonic: mnemonic, viewOnly: true)),
         );
       }
     } catch (e) {

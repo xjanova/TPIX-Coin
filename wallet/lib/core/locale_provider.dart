@@ -391,6 +391,11 @@ class LocaleProvider extends ChangeNotifier {
       'wallets.cancel': 'ยกเลิก',
       'wallets.save': 'บันทึก',
       'wallets.created': 'สร้างกระเป๋าใหม่แล้ว!',
+      'wallets.newSeedTitle': 'กระเป๋านี้ใช้ 12 คำชุดใหม่',
+      'wallets.newSeedBody': 'แอปเพิ่งสร้าง 12 คำชุดใหม่ให้กระเป๋าใบนี้ (ไม่ใช่ชุดที่คุณเคยมี) จดลงกระดาษตอนนี้เลย ถ้าไม่จด เมื่อมือถือหายหรือเสีย จะกู้กระเป๋าใบนี้คืนไม่ได้',
+      'wallets.newSeedShow': 'ดู 12 คำ',
+      'wallets.newSeedAuthReason': 'ยืนยันตัวตนเพื่อดู 12 คำชุดใหม่',
+      'wallets.newSeedLater': 'ยังไม่ได้แสดง 12 คำ — เปิดดูทีหลังได้ที่หน้าตั้งค่า (ต้องใช้ PIN) และควรจดก่อนใช้กระเป๋าใบนี้',
       'wallets.deleteConfirm': 'ลบกระเป๋า?',
       'wallets.deleteMsg': 'กระเป๋านี้จะถูกลบถาวร กรุณาสำรองก่อนลบ',
 
@@ -1480,6 +1485,11 @@ class LocaleProvider extends ChangeNotifier {
       'wallets.cancel': 'Cancel',
       'wallets.save': 'Save',
       'wallets.created': 'New wallet created!',
+      'wallets.newSeedTitle': 'This wallet uses a new 12-word phrase',
+      'wallets.newSeedBody': "The app just created a NEW 12-word phrase for this wallet (not one you had before). Write it down now — if you don't and your phone is lost or broken, this wallet cannot be recovered.",
+      'wallets.newSeedShow': 'Show the 12 words',
+      'wallets.newSeedAuthReason': 'Authenticate to view the new 12-word phrase',
+      'wallets.newSeedLater': 'The 12 words were not shown — you can view them later in Settings (PIN required). Write them down before using this wallet.',
       'wallets.deleteConfirm': 'Delete wallet?',
       'wallets.deleteMsg': 'This wallet will be permanently removed. Please backup first.',
 

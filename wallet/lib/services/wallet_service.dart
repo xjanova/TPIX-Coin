@@ -110,6 +110,10 @@ class WalletService {
   }
 
   /// Create a new HD wallet from the shared seed
+  ///
+  /// คืน 'freshSeed': 'true' เมื่อเครื่องนี้ยังไม่มี seed แล้วเพิ่งสร้าง 12 คำชุดใหม่ตรงนี้
+  /// (เช่นผู้ใช้เริ่มจากนำเข้ากุญแจส่วนตัว แล้วกด "เพิ่มกระเป๋า") — ผู้เรียกต้องพาไปจด 12 คำ
+  /// ไม่งั้นผู้ใช้ไม่รู้เลยว่ามี seed ใหม่ ทำมือถือหาย = กู้กระเป๋าใบนี้ไม่ได้
   Future<Map<String, String>> createWallet({String? name}) async {
     if (_wallets.length >= maxWallets) {
       throw Exception('Maximum $maxWallets wallets reached');
@@ -179,6 +183,7 @@ class WalletService {
       'mnemonic': mnemonic,
       'address': address,
       'slot': slot.toString(),
+      'freshSeed': freshSeed.toString(),
     };
   }
 
