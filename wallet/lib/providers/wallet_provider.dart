@@ -770,9 +770,10 @@ class WalletProvider extends ChangeNotifier {
         _mnemonic = result['mnemonic'];
       }
       await _walletService.persistWallets(); // Save wallet list (PIN already set)
-      await refreshBalance();
-      await loadTxHistory();
-      await loadTokens();
+      // กระเป๋า (และ 12 คำชุดใหม่ ถ้ามี) บันทึกลงเครื่องแล้ว → คืนผลให้ผู้เรียกทันที แล้วโหลดยอด/ประวัติเบื้องหลัง
+      // ★ เดิมรอเน็ต (ยอด + ราคา) ก่อนคืนผล: ผู้ใช้ปิดแผ่นรายการกระเป๋าระหว่างรอได้ → ไม่มีใครแจ้งเรื่อง 12 คำชุดใหม่
+      //   และถ้าโหลดล้ม หน้ารายการขึ้นว่า "ไม่สำเร็จ" ทั้งที่กระเป๋าถูกสร้างไปแล้ว
+      unawaited(_loadAfterWalletAdded());
       return result;
     } catch (e) {
       _error = _sanitizeError(e);
@@ -780,6 +781,19 @@ class WalletProvider extends ChangeNotifier {
     } finally {
       _isLoading = false;
       notifyListeners();
+    }
+  }
+
+  /// โหลดข้อมูลของกระเป๋าที่เพิ่งเพิ่ม — ล้มก็ไม่กระทบการสร้าง (รอบรีเฟรชถัดไปดึงใหม่เอง)
+  Future<void> _loadAfterWalletAdded() async {
+    try {
+      await refreshBalance();
+      await loadTxHistory();
+      await loadTokens();
+    } catch (e) {
+      debugPrint('addWallet: load after add failed ${e.runtimeType}');
+    } finally {
+      if (!_disposed) notifyListeners();
     }
   }
 
