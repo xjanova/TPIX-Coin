@@ -395,7 +395,7 @@ extension _DAppObsidian on _DAppConnectScreenState {
                   // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
                   onPressed: locked || (needsAck && !acked)
                       ? null
-                      : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                      : () => _approveRequest(wc, request.id, request.method),
                 ),
               ),
             ],

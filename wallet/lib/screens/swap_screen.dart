@@ -21,6 +21,7 @@ import '../providers/wallet_provider.dart';
 import '../utils/units.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/token_selector.dart';
+import '../widgets/tx_auth.dart';
 
 // หน้าแลกธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
 part 'swap_obsidian.dart';
@@ -409,6 +410,9 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     _tpixTapBusy = true;
     SynthService.playTap();
     try {
+      // อนุมัติ = ธุรกรรมที่เซ็นจริง → ยืนยันตัวตนก่อน เหมือนหน้าโอน (ไม่ผ่าน/ยกเลิก = ไม่ส่งอะไร)
+      final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('swap.authReason'));
+      if (!authed || !mounted) return;
       await _tpix.approve();
       if (!mounted) return;
       SynthService.playSendSuccess();
@@ -437,6 +441,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
       final confirmed = await _showTpixConfirmDialog(quote);
       if (confirmed != true || !mounted) return;
+      final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('swap.authReason'));
+      if (!authed || !mounted) return;
 
       SynthService.playSend();
       // ส่งตาม quote ที่ผู้ใช้เห็นในกล่องยืนยันเท่านั้น (minOut ผูกกับตัวเลขนั้น)
@@ -566,6 +572,15 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
     try {
       final wallet = context.read<WalletProvider>();
+      // ★ เดิมอนุมัติกดทีเดียวส่งเลย ไม่มีกล่องยืนยันใด ๆ → ยืนยันตัวตนก่อนเซ็น
+      //   (ตั้ง _isApproving ไว้ก่อนแล้ว = แตะซ้ำระหว่างใส่ PIN ไม่เปิดกล่องที่สอง)
+      final owner = wallet.address;
+      final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('swap.authReason'));
+      if (!mounted) return;
+      if (!authed || owner == null) {
+        setState(() => _isApproving = false);
+        return;
+      }
 
       // Build ERC-20 approve calldata
       final approveData = SwapService.buildApproveData(router, amountIn);
@@ -582,6 +597,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         // ดึงราคาแก๊สไม่ได้ (0) = ให้ตัวส่งถามโหนดเอง — ส่งราคา 0 บนเชนที่เสียแก๊ส โหนดปฏิเสธ
         gasPrice: gasPrice > BigInt.zero ? gasPrice : null,
         maxGas: 60000, // ERC-20 approve typically costs ~46K gas
+        // สลับกระเป๋าระหว่างใส่ PIN = ไม่เซ็น (WalletChangedException)
+        expectedFrom: owner,
       );
 
       // Wait for confirmation (poll up to 30s)
@@ -686,10 +703,14 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     if (confirmed != true || !mounted) return;
 
     setState(() => _isSwapping = true);
-    SynthService.playSend();
 
     try {
       final wallet = context.read<WalletProvider>();
+      // ยืนยันตัวตนหลังกล่องยืนยัน ก่อนเซ็น · ไม่ผ่าน/ยกเลิก = ไม่ส่ง (finally ปลดล็อกหน้าให้)
+      final owner = wallet.address;
+      final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('swap.authReason'));
+      if (!authed || !mounted || owner == null) return;
+      SynthService.playSend();
       final amountOutMin = SwapService.applySlippage(quote, slippage);
 
       final tokenInAddr = tokenIn.isNative ? TokenDef.nativeAddress : tokenIn.address;
@@ -720,6 +741,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         // ดึงราคาแก๊สไม่ได้ (0) = ให้ตัวส่งถามโหนดเอง — ส่งราคา 0 บนเชนที่เสียแก๊ส โหนดปฏิเสธ
         gasPrice: gasPrice > BigInt.zero ? gasPrice : null,
         maxGas: _swapGasLimit, // DEX swaps typically cost 150K-250K gas
+        expectedFrom: owner,
       );
 
       // Wait for confirmation (poll up to 60s)

@@ -13,6 +13,7 @@ import 'package:tpix_wallet/services/wc_request_rules.dart';
 import 'package:tpix_wallet/widgets/bridge_widgets.dart' show BridgeAckTile;
 import 'package:tpix_wallet/widgets/obsidian/obsidian.dart';
 import 'package:tpix_wallet/widgets/qr_scanner_screen.dart';
+import 'package:tpix_wallet/widgets/tx_auth.dart' show authorizeTransaction;
 import 'package:tpix_wallet/widgets/tx_warnings_box.dart';
 
 // หน้าตาธีม Obsidian (ใช้สถานะ/ตัวจัดการเดิมของหน้านี้ร่วมกัน)
@@ -140,6 +141,17 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       if (mounted) setState(() => _action = null);
     }
   }
+
+  /// ยืนยันคำขอที่การ์ดโชว์อยู่ (ใช้ร่วมสองธีม)
+  /// ส่งธุรกรรม = เงินออกจริง → ยืนยันตัวตน (PIN/สแกนนิ้ว) ก่อนเหมือนหน้าโอน · เซ็นข้อความไม่ต้อง
+  /// ไม่ผ่าน/ยกเลิก = ไม่ทำอะไร: การ์ดยังอยู่ ไม่ตอบเว็บ (ผู้ใช้กดปฏิเสธเองได้)
+  void _approveRequest(WalletConnectService wc, int requestId, String method) => _run('approveRequest', () async {
+        if (method == 'eth_sendTransaction') {
+          final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('wc.authReason'));
+          if (!authed || !mounted) return;
+        }
+        await wc.approveRequest(requestId);
+      });
 
   bool _locked(WalletConnectService wc) => wc.busy || _action != null;
 
@@ -692,7 +704,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
                   // เสี่ยงสูง = ต้องติ๊ก "ตรวจแล้ว" ของคำขอนี้ก่อน
                   onTap: locked || (needsAck && !acked)
                       ? null
-                      : () => _run('approveRequest', () => wc.approveRequest(request.id)),
+                      : () => _approveRequest(wc, request.id, request.method),
                 ),
               ),
             ],

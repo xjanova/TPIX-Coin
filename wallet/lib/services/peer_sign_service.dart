@@ -53,6 +53,7 @@ import '../models/wallet_info.dart';
 import '../providers/wallet_provider.dart';
 import '../utils/units.dart';
 import '../widgets/bridge_widgets.dart' show BridgeAckTile;
+import '../widgets/tx_auth.dart' show authorizeTransaction;
 import '../widgets/tx_warnings_box.dart';
 import 'bug_reporter.dart';
 import 'db_service.dart';
@@ -557,7 +558,15 @@ class PeerSignService {
 
     if (!context.mounted) return true;
 
-    if (!approved) {
+    // ★ เดิมยืนยันแผ่นแล้วส่งเลย — ธุรกรรมจากแอปอื่นต้องผ่านด่าน PIN/สแกนนิ้วเดียวกับหน้าโอน
+    //   ไม่ผ่าน/ยกเลิก = ตอบเหมือนผู้ใช้ปฏิเสธ (ไม่มีอะไรถูกเซ็น)
+    var authed = false;
+    if (approved) {
+      authed = await authorizeTransaction(context, reason: l.t('peer.tx.authReason'));
+      if (!context.mounted) return true;
+    }
+
+    if (!approved || !authed) {
       await _sendCallback(cbUri, nonce: nonce, error: 'user_rejected');
       await _logSign(
         wallet: wallet,
