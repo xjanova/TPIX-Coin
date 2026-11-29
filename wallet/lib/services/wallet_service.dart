@@ -290,11 +290,12 @@ class WalletService {
     await _saveWalletList();
     await _storage.delete(key: 'tpix_pk_$slot');
     // ช่องนี้จะถูกแจกให้กระเป๋าใหม่ซ้ำ → ล้างข้อมูลที่ผูกกับเลขช่องให้หมด
-    await DbService.deleteTxForSlot(slot);
+    // ล้มก็ต้องไปต่อ — ไม่งั้นช่องที่ใช้งานยังชี้กระเป๋าที่ key ถูกลบไปแล้ว
     try {
+      await DbService.deleteTxForSlot(slot);
       await DbService.clearSignHistory(slot);
     } catch (e) {
-      debugPrint('deleteWallet: sign history cleanup failed ${e.runtimeType}');
+      debugPrint('deleteWallet: slot data cleanup failed ${e.runtimeType}');
     }
 
     // If deleted active wallet, switch to first remaining
@@ -763,7 +764,7 @@ class WalletService {
             if (from == addr || to == addr) {
               final txHash = txData['hash'] as String;
               // Skip if already in SQLite
-              if (await DbService.txExists(txHash)) continue;
+              if (await DbService.txExists(txHash, walletSlot: slot)) continue;
 
               final valueWei = RpcClient.parseQuantity(txData['value'] ?? '0x0');
               final direction = from == addr ? 'sent' : 'received';
@@ -1144,9 +1145,13 @@ class WalletService {
   // Transaction Status Polling
   // ================================================================
 
-  /// Check if a TX is confirmed on-chain (TPIX Chain, ผ่าน RPC หลัก/สำรอง)
-  Future<String?> checkTransactionStatus(String txHash) =>
-      _receiptStatus(_rpc, txHash);
+  /// Check if a TX is confirmed on-chain (ผ่าน RPC หลัก/สำรอง)
+  /// [chainId] = เชนที่ส่งจริง — USDT บน BSC ถามหา receipt ที่ TPIX Chain จะไม่เจอตลอดไป
+  Future<String?> checkTransactionStatus(String txHash, {int chainId = TpixChain.chainId}) =>
+      _receiptStatus(
+        chainId == TpixChain.chainId ? _rpc : RpcClient.forChain(ChainConfig.byId(chainId)),
+        txHash,
+      );
 
   /// Update a TX record status in SQLite
   Future<void> updateTxStatus(String txHash, String newStatus, {int? slot}) async {

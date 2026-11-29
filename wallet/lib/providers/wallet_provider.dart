@@ -512,8 +512,11 @@ class WalletProvider extends ChangeNotifier {
         expectedFrom: expectedFrom,
       );
       _lastTxHash = txHash;
-      await refreshBalance();
-      await loadTxHistory();
+      // ขึ้นเชนแล้ว — งานรีเฟรชหลังจากนี้ล้มต้องไม่กลายเป็น "ส่งไม่สำเร็จ" (ผู้ใช้จะกดส่งซ้ำ)
+      await _afterBroadcast(() async {
+        await refreshBalance();
+        await loadTxHistory();
+      });
       _startTxPolling(txHash);
       return txHash;
     } catch (e) {
@@ -548,9 +551,11 @@ class WalletProvider extends ChangeNotifier {
         expectedFrom: expectedFrom,
       );
       _lastTxHash = txHash;
-      await refreshTokenBalances();
-      await loadTxHistory();
-      _startTxPolling(txHash);
+      await _afterBroadcast(() async {
+        await refreshTokenBalances();
+        await loadTxHistory();
+      });
+      _startTxPolling(txHash, chainId: token.chainId);
       return txHash;
     } catch (e) {
       _error = _sanitizeError(e);
@@ -558,6 +563,15 @@ class WalletProvider extends ChangeNotifier {
     } finally {
       _isLoading = false;
       notifyListeners();
+    }
+  }
+
+  /// งานหลังส่งขึ้นเชนแล้ว — log อย่างเดียว ห้ามโยนต่อ
+  Future<void> _afterBroadcast(Future<void> Function() work) async {
+    try {
+      await work();
+    } catch (e) {
+      debugPrint('post-broadcast refresh failed: ${e.runtimeType}');
     }
   }
 
@@ -841,7 +855,8 @@ class WalletProvider extends ChangeNotifier {
   //  TX Status Polling
   // ═══════════════════════════════════════════════════════════
 
-  void _startTxPolling(String txHash) {
+  /// [chainId] = เชนที่ธุรกรรมนี้ขึ้นจริง (โทเค็นบน BSC/Polygon/ETH ต้องถามเชนนั้น)
+  void _startTxPolling(String txHash, {int chainId = 4289}) {
     _txPollTimer?.cancel();
     _pendingTxHash = txHash;
     _pollCount = 0;
@@ -859,7 +874,8 @@ class WalletProvider extends ChangeNotifier {
             return;
           }
 
-          final status = await _walletService.checkTransactionStatus(_pendingTxHash!);
+          final status =
+              await _walletService.checkTransactionStatus(_pendingTxHash!, chainId: chainId);
           if (status != null) {
             await _walletService.updateTxStatus(_pendingTxHash!, status, slot: pollSlot);
             await loadTxHistory();

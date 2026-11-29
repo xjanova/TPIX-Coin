@@ -154,7 +154,7 @@ void main() {
       await old.close();
 
       final db = await DbService.database;
-      expect(await db.getVersion(), 7);
+      expect(await db.getVersion(), 8);
       final rows = await DbService.getTxForSlot(1);
       expect(rows.single.txHash, '0xold');
       expect(rows.single.isTpix, isTrue);

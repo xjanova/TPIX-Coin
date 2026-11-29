@@ -146,8 +146,8 @@ void main() {
 
       // เปิดผ่าน DbService = เดินเส้นทาง onUpgrade จริง
       final db = await DbService.database;
-      // v7 (คอลัมน์โทเค็นในธุรกรรม) เดินต่อจาก v6 ในรอบเดียวกัน
-      expect(await db.getVersion(), 7);
+      // v7 (คอลัมน์โทเค็นในธุรกรรม) + v8 (hash ไม่ซ้ำต่อกระเป๋า) เดินต่อจาก v6 ในรอบเดียวกัน
+      expect(await db.getVersion(), 8);
 
       // ธุรกรรมเดิมต้องยังอยู่ — migration ห้ามล้างข้อมูลผู้ใช้
       final txs = await db.query('transactions');

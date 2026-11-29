@@ -18,7 +18,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HandshakeException, HttpException, SocketException;
+import 'dart:io' show HttpException, SocketException, TlsException;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -203,12 +203,16 @@ class RpcClient {
       return const _Transport('timeout');
     } on SocketException {
       return const _Transport('socket');
-    } on HandshakeException {
+    } on TlsException {
+      // TlsException ครอบ HandshakeException + error TLS อื่น — ทุกแบบควรสลับไป RPC สำรอง
       return const _Transport('tls');
     } on HttpException {
       return const _Transport('http exception');
     } on http.ClientException {
       return const _Transport('client exception');
+    } on FormatException {
+      // URL เสีย (Uri.parse) — ลองตัวสำรองต่อ ไม่หลุดเป็น exception ดิบ
+      return const _Transport('bad url');
     }
   }
 
