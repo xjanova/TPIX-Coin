@@ -20,6 +20,13 @@ class TokenInfo {
     DateTime? addedAt,
   }) : addedAt = addedAt ?? DateTime.now();
 
+  /// คีย์ของยอด/สถานะโทเค็น — ที่อยู่อย่างเดียวไม่พอ เพราะสัญญาเดียวกันอยู่ได้หลายเชน
+  /// (wTPIX บน TPIX Chain กับ BSC ใช้ที่อยู่เดียวกัน)
+  static String keyOf(int chainId, String contractAddress) =>
+      '$chainId:${contractAddress.toLowerCase()}';
+
+  String get key => keyOf(chainId, contractAddress);
+
   String get shortAddress =>
       '${contractAddress.substring(0, 6)}...${contractAddress.substring(contractAddress.length - 4)}';
 

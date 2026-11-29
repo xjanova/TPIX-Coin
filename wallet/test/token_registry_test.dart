@@ -119,28 +119,61 @@ void main() {
   });
 
   group('ensureDefaultTokens', () {
-    test('เพิ่ม USDT ให้กระเป๋าครั้งเดียว — ผู้ใช้ลบแล้วต้องไม่โผล่กลับมาเอง', () async {
+    const wtpix = '0x0a3db168af6b85e61d81ca78c608bdadac832dff';
+    const bscUsdt = '0x55d398326f99059ff775485246999027b3197955';
+
+    Future<Set<String>> keys(int slot) async =>
+        (await DbService.getTokensForSlot(slot)).map((t) => t.key).toSet();
+
+    test('ทุกกระเป๋าได้ TPIX/wTPIX + USDT ทุกเชนครั้งเดียว — ผู้ใช้ลบแล้วต้องไม่โผล่กลับมาเอง', () async {
       TokenService.clientFactory =
           () => MockClient((_) async => http.Response(_realPairsBody, 200));
 
       await TokenService.ensureDefaultTokens(1);
-      var tokens = await DbService.getTokensForSlot(1);
-      expect(tokens.map((t) => t.contractAddress), [_usdt]);
-      expect(tokens.single.decimals, 6);
-      expect(tokens.single.logoUrl, isNotNull);
+      final all = {
+        '4289:$_usdt',
+        '4289:$wtpix',
+        '56:$wtpix',
+        '56:$bscUsdt',
+        '137:0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
+        '1:0xdac17f958d2ee523a2206206994597c13d831ec7',
+      };
+      expect(await keys(1), all);
+      final tpixUsdt = (await DbService.getTokensForSlot(1, chainId: 4289))
+          .singleWhere((t) => t.contractAddress == _usdt);
+      expect(tpixUsdt.decimals, 6);
+      expect(tpixUsdt.logoUrl, isNotNull);
+      final bscWtpix = (await DbService.getTokensForSlot(1, chainId: 56))
+          .singleWhere((t) => t.contractAddress == wtpix);
+      expect(bscWtpix.symbol, 'wTPIX');
+      expect(bscWtpix.decimals, 18);
 
       // เรียกซ้ำ → ไม่เพิ่มซ้ำ
       await TokenService.ensureDefaultTokens(1);
-      expect(await DbService.getTokensForSlot(1), hasLength(1));
+      expect(await DbService.getTokensForSlot(1), hasLength(all.length));
 
-      // ผู้ใช้ลบเอง → ไม่เพิ่มกลับ
+      // ผู้ใช้ลบเอง (คนละเชน ที่อยู่เดียวกัน) → ไม่เพิ่มกลับ และไม่ลบตัวของอีกเชน
       await DbService.removeToken(_usdt, 1);
+      await DbService.removeToken(wtpix, 1, chainId: 56);
       await TokenService.ensureDefaultTokens(1);
-      expect(await DbService.getTokensForSlot(1), isEmpty);
+      expect(await keys(1), all.difference({'4289:$_usdt', '56:$wtpix'}));
 
-      // กระเป๋าใบอื่นยังได้ของตัวเอง
+      // กระเป๋าใบอื่นยังได้ของตัวเองครบ
       await TokenService.ensureDefaultTokens(2);
-      expect(await DbService.getTokensForSlot(2), hasLength(1));
+      expect(await keys(2), all);
+    });
+
+    test('กระเป๋าเก่าที่เคยได้ USDT ของ TPIX Chain แล้ว → ได้ WTPIX เพิ่ม ไม่ได้ USDT ซ้ำ', () async {
+      SharedPreferences.setMockInitialValues({
+        'auto_tokens_4289_slot_1': [_usdt],
+      });
+      TokenService.clientFactory =
+          () => MockClient((_) async => http.Response(_realPairsBody, 200));
+
+      await TokenService.ensureDefaultTokens(1);
+      final tpix = await DbService.getTokensForSlot(1, chainId: 4289);
+      expect(tpix.map((t) => t.contractAddress), [wtpix],
+          reason: 'USDT เคยเพิ่มให้แล้ว (และผู้ใช้ลบไปแล้ว) → ห้ามโผล่กลับ');
     });
   });
 

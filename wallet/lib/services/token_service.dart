@@ -15,10 +15,10 @@ import 'token_list_service.dart';
 /// ผลการดึงยอดโทเค็นหลายตัว — แยก "ดึงได้" กับ "ดึงไม่ได้" ออกจากกัน
 /// ตัวที่ดึงไม่ได้ต้องคงยอดเดิมไว้ (ห้ามกลายเป็น 0)
 class TokenBalanceResult {
-  /// ที่อยู่สัญญา (ตัวเล็ก) → ยอดหน่วยย่อย
+  /// [TokenInfo.key] (chainId:ที่อยู่ตัวเล็ก) → ยอดหน่วยย่อย
   final Map<String, BigInt> balances;
 
-  /// ที่อยู่สัญญา (ตัวเล็ก) ที่รอบนี้ดึงไม่สำเร็จ
+  /// [TokenInfo.key] ที่รอบนี้ดึงไม่สำเร็จ
   final Set<String> failed;
 
   const TokenBalanceResult(this.balances, this.failed);
@@ -120,7 +120,7 @@ class TokenService {
     String walletAddress,
   ) async {
     final entries = await Future.wait(tokens.map((t) async => MapEntry(
-          t.contractAddress.toLowerCase(),
+          t.key,
           await getTokenBalance(t.contractAddress, walletAddress, chainId: t.chainId),
         )));
     final balances = <String, BigInt>{};
@@ -288,38 +288,51 @@ class TokenService {
     _dexTokensAt = null;
   }
 
-  /// เพิ่มโทเค็นมาตรฐานของ TPIX Chain ให้กระเป๋าช่องนี้ "ครั้งเดียว"
+  /// เพิ่มโทเค็นมาตรฐานให้กระเป๋าช่องนี้ "ครั้งเดียว" ทุกเชน
   ///
-  /// จดไว้ว่าเคยเพิ่มอะไรให้แล้ว — ถ้าผู้ใช้ลบทิ้งเอง ครั้งหน้าต้องไม่โผล่กลับมาอีก
+  /// - TPIX Chain: ที่ TPIX DEX ประกาศ (USDT) + WTPIX
+  /// - BSC: wTPIX + USDT · Polygon / Ethereum: USDT (ดู [ChainConfig.autoTokensFor])
+  ///
+  /// จดไว้ว่าเคยเพิ่มอะไรให้แล้ว (แยกต่อเชน) — ถ้าผู้ใช้ลบทิ้งเอง ครั้งหน้าต้องไม่โผล่กลับมาอีก
   /// (ผู้ใช้ยังเพิ่มเองได้จากหน้าเพิ่มโทเค็น)
-  /// คืนรายการโทเค็นมาตรฐานที่ใช้ (ผู้เรียกเอาโลโก้ไปใช้ต่อได้ ไม่ต้องยิง API ซ้ำ)
+  /// คืนรายการโทเค็นมาตรฐานของ TPIX Chain ที่ใช้ (ผู้เรียกเอาโลโก้ไปใช้ต่อได้ ไม่ต้องยิง API ซ้ำ)
   static Future<List<TokenDef>> ensureDefaultTokens(int walletSlot) async {
-    final defaults = await tpixChainTokens();
-    if (walletSlot <= 0 || defaults.isEmpty) return defaults;
+    final tpixDefaults = await tpixChainTokens();
+    if (walletSlot <= 0) return tpixDefaults;
 
     final prefs = await SharedPreferences.getInstance();
-    final key = 'auto_tokens_4289_slot_$walletSlot';
-    final done = (prefs.getStringList(key) ?? const <String>[]).toSet();
-    var changed = false;
+    for (final chain in ChainConfig.all) {
+      final defs = <String, TokenDef>{
+        if (chain.chainId == ChainConfig.tpix.chainId)
+          for (final d in tpixDefaults) d.address.toLowerCase(): d,
+        for (final d in ChainConfig.autoTokensFor(chain.chainId)) d.address.toLowerCase(): d,
+      };
+      if (defs.isEmpty) continue;
 
-    for (final d in defaults) {
-      final addr = d.address.toLowerCase();
-      if (done.contains(addr)) continue;
-      if (!await DbService.tokenExists(addr, walletSlot)) {
-        await DbService.addToken(TokenInfo(
-          contractAddress: addr,
-          name: d.name,
-          symbol: d.symbol,
-          decimals: d.decimals,
-          walletSlot: walletSlot,
-          logoUrl: d.logoUrl,
-        ));
+      // คีย์เดิมของ TPIX Chain คือ auto_tokens_4289_slot_N — คงไว้ (กระเป๋าเก่าไม่ได้ USDT ซ้ำ)
+      final key = 'auto_tokens_${chain.chainId}_slot_$walletSlot';
+      final done = (prefs.getStringList(key) ?? const <String>[]).toSet();
+      var changed = false;
+
+      for (final MapEntry(key: addr, value: d) in defs.entries) {
+        if (done.contains(addr)) continue;
+        if (!await DbService.tokenExists(addr, walletSlot, chainId: chain.chainId)) {
+          await DbService.addToken(TokenInfo(
+            contractAddress: addr,
+            name: d.name,
+            symbol: d.symbol,
+            decimals: d.decimals,
+            walletSlot: walletSlot,
+            chainId: chain.chainId,
+            logoUrl: d.logoUrl,
+          ));
+        }
+        done.add(addr);
+        changed = true;
       }
-      done.add(addr);
-      changed = true;
+      if (changed) await prefs.setStringList(key, done.toList());
     }
-    if (changed) await prefs.setStringList(key, done.toList());
-    return defaults;
+    return tpixDefaults;
   }
 
   /// Get list of known/popular tokens for any chain.

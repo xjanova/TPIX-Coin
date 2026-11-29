@@ -363,7 +363,7 @@ class _SendScreenState extends State<SendScreen> with SingleTickerProviderStateM
   /// ยอดหน่วยย่อยของเหรียญที่เลือก — null = ยังไม่รู้ยอด
   BigInt? _rawBalanceOf(WalletProvider wallet, TokenInfo? token) => token == null
       ? wallet.balanceWei
-      : wallet.getTokenBalanceRaw(token.contractAddress);
+      : wallet.getTokenBalanceRaw(token.contractAddress, chainId: token.chainId);
 
   void _selectAsset(String? tokenAddress) {
     if (_selectedToken == tokenAddress) return;

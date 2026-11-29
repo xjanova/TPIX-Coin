@@ -1224,11 +1224,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ),
           // ERC-20 ที่สัญญายังอยู่ — แสดงยอดตามทศนิยมของแต่ละเหรียญ
           ...wallet.activeTokens.map((token) {
-            final raw = wallet.getTokenBalanceRaw(token.contractAddress);
-            final bal = wallet.getTokenBalance(token.contractAddress);
+            final raw = wallet.getTokenBalanceRaw(token.contractAddress, chainId: token.chainId);
+            final bal = wallet.getTokenBalance(token.contractAddress, chainId: token.chainId);
             return _buildTokenRow(
               symbol: token.symbol,
-              name: token.name,
+              // รายการนี้รวมทุกเชน — บอกเชนของเหรียญที่ไม่ได้อยู่บน TPIX Chain
+              name: token.chainId == 4289
+                  ? token.name
+                  : '${token.name} · ${ChainConfig.byId(token.chainId).shortName}',
               logoUrl: wallet.tokenLogo(token),
               trust: wallet.tokenTrust(token),
               // ยังไม่เคยดึงยอดได้ = "—" ไม่ใช่ 0
@@ -1237,7 +1240,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   : bal >= 1000
                       ? '${(bal / 1000).toStringAsFixed(2)}K'
                       : bal.toStringAsFixed(4),
-              isStale: wallet.isTokenBalanceStale(token.contractAddress),
+              isStale: wallet.isTokenBalanceStale(token.contractAddress, chainId: token.chainId),
               l: l,
               // แตะ = ส่งเหรียญนี้ (เลือกไว้ให้เลย), กดค้าง = ลบ (มีกล่องยืนยัน)
               onTap: token.chainId == 4289
@@ -1497,7 +1500,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              wallet.removeToken(token.contractAddress);
+              wallet.removeToken(token.contractAddress, chainId: token.chainId);
             },
             child: Text(l.t('wallets.delete'), style: const TextStyle(color: AppTheme.danger, fontWeight: FontWeight.w700)),
           ),

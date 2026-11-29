@@ -9,6 +9,7 @@ import '../models/tx_record.dart';
 import '../services/biometric_service.dart';
 import '../services/db_service.dart';
 import '../services/explorer_token_service.dart';
+import '../services/fiat_service.dart';
 import '../services/price_service.dart';
 import '../services/rpc_client.dart';
 import '../services/swap_service.dart';
@@ -59,8 +60,9 @@ class WalletProvider extends ChangeNotifier {
   DateTime? _balanceUpdatedAt;
 
   // ── โทเค็น ──
+  // ★ คีย์ทั้งสามชุดคือ TokenInfo.key (chainId:ที่อยู่) — wTPIX ใช้ที่อยู่เดียวกันทั้งบน TPIX Chain และ BSC
   List<TokenInfo> _tokens = [];
-  Map<String, BigInt> _tokenBalancesRaw = {}; // ที่อยู่ (ตัวเล็ก) → หน่วยย่อย
+  Map<String, BigInt> _tokenBalancesRaw = {}; // TokenInfo.key → หน่วยย่อย
   Set<String> _staleTokenBalances = {}; // ดึงรอบล่าสุดไม่สำเร็จ (โชว์ค่าเดิม + ป้าย)
   Set<String> _missingContracts = {}; // สัญญาไม่มีบนเชนแล้ว (ซ่อนจากยอด)
   Map<String, String> _defaultTokenLogos = {}; // โลโก้จาก TPIX DEX
@@ -119,33 +121,36 @@ class WalletProvider extends ChangeNotifier {
   List<TokenInfo> get tokens => _tokens;
 
   /// โทเค็นที่ใช้งานได้ (สัญญายังอยู่) — ใช้แสดงยอด/เลือกส่ง
-  List<TokenInfo> get activeTokens => _tokens
-      .where((t) => !_missingContracts.contains(t.contractAddress.toLowerCase()))
-      .toList();
+  List<TokenInfo> get activeTokens =>
+      _tokens.where((t) => !_missingContracts.contains(t.key)).toList();
 
   /// โทเค็นที่สัญญาไม่มีบนเชนแล้ว (ต้องติดป้าย + ให้ลบได้แบบยืนยัน)
-  List<TokenInfo> get missingContractTokens => _tokens
-      .where((t) => _missingContracts.contains(t.contractAddress.toLowerCase()))
-      .toList();
+  List<TokenInfo> get missingContractTokens =>
+      _tokens.where((t) => _missingContracts.contains(t.key)).toList();
 
-  bool isTokenContractMissing(String contractAddress) =>
-      _missingContracts.contains(contractAddress.toLowerCase());
+  bool isTokenContractMissing(String contractAddress, {int chainId = 4289}) =>
+      _missingContracts.contains(TokenInfo.keyOf(chainId, contractAddress));
 
+  /// TokenInfo.key → ยอดแบบทศนิยม (เฉพาะตัวที่รู้ยอด)
   Map<String, double> get tokenBalances => {
         for (final t in activeTokens)
-          if (_tokenBalancesRaw[t.contractAddress.toLowerCase()] case final raw?)
-            t.contractAddress.toLowerCase(): Units.toDouble(raw, t.decimals),
+          if (_tokenBalancesRaw[t.key] case final raw?) t.key: Units.toDouble(raw, t.decimals),
       };
 
-  double getTokenBalance(String contractAddress) =>
-      tokenBalances[contractAddress.toLowerCase()] ?? 0;
+  double getTokenBalance(String contractAddress, {int chainId = 4289}) {
+    final key = TokenInfo.keyOf(chainId, contractAddress);
+    final raw = _tokenBalancesRaw[key];
+    if (raw == null || _missingContracts.contains(key)) return 0;
+    final t = _tokens.where((t) => t.key == key).firstOrNull;
+    return t == null ? 0 : Units.toDouble(raw, t.decimals);
+  }
 
   /// ยอดโทเค็นหน่วยย่อย — null = ยังไม่รู้
-  BigInt? getTokenBalanceRaw(String contractAddress) =>
-      _tokenBalancesRaw[contractAddress.toLowerCase()];
+  BigInt? getTokenBalanceRaw(String contractAddress, {int chainId = 4289}) =>
+      _tokenBalancesRaw[TokenInfo.keyOf(chainId, contractAddress)];
 
-  bool isTokenBalanceStale(String contractAddress) =>
-      _staleTokenBalances.contains(contractAddress.toLowerCase());
+  bool isTokenBalanceStale(String contractAddress, {int chainId = 4289}) =>
+      _staleTokenBalances.contains(TokenInfo.keyOf(chainId, contractAddress));
 
   /// รายการโทเค็นที่ยืนยันแล้วของ TPIX Chain (null = ยังไม่มี/ดึงไม่ได้)
   TokenList? get tokenList => TokenListService.current;
@@ -196,6 +201,65 @@ class WalletProvider extends ChangeNotifier {
     return balance * price;
   }
 
+  // ── มูลค่าเป็นเงิน fiat (ตั้งค่าได้ ค่าเริ่มต้นบาท) ──
+
+  FiatCurrency get fiatCurrency => FiatService.currency;
+
+  Future<void> setFiatCurrency(String code) async {
+    if (code == FiatService.currency.code) return;
+    await FiatService.setCurrency(code);
+    if (_disposed) return;
+    notifyListeners();
+    // สกุลใหม่อาจยังไม่มีอัตรา (เช่นเปิดแอปครั้งแรกแบบออฟไลน์) → ลองดึง
+    if (FiatService.usdRate == null && await FiatService.refresh(force: true) && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  /// USD → สกุลที่เลือก — null = ยังไม่มีอัตราจริง (ห้ามเดา)
+  double? toFiat(double? usd) => FiatService.fromUsd(usd);
+
+  String formatFiat(double value) => FiatService.format(value);
+
+  /// ราคา USD ต่อ 1 เหรียญของโทเค็น — รู้เฉพาะ TPIX/wTPIX ตัวจริง (ราคา TPIX)
+  /// และ USDT/USDC ตัวทางการ (1 USD) · อื่น ๆ = null (ไม่นับมูลค่า ไม่เดา)
+  double? tokenUsdPrice(TokenInfo token) {
+    if (ChainConfig.isTpixFamily(token.chainId, token.contractAddress)) return tpixPrice;
+    if (ChainConfig.isOfficialStable(token.chainId, token.contractAddress)) return 1;
+    return null;
+  }
+
+  /// มูลค่า USD ของโทเค็นในกระเป๋า — null เมื่อไม่รู้ยอดหรือไม่รู้ราคา
+  double? tokenValueUsd(TokenInfo token) {
+    final price = tokenUsdPrice(token);
+    final raw = _tokenBalancesRaw[token.key];
+    if (price == null || raw == null || _missingContracts.contains(token.key)) return null;
+    return Units.toDouble(raw, token.decimals) * price;
+  }
+
+  /// มูลค่า USD ของเหรียญหลักบนเชนนั้น — null เมื่อไม่รู้ยอดหรือไม่รู้ราคา
+  double? nativeValueUsd(int chainId) {
+    if (chainId == ChainConfig.tpix.chainId) return portfolioValueUSD;
+    final bal = _chainBalances[chainId];
+    final price = FiatService.nativeUsd(ChainConfig.byId(chainId).symbol);
+    if (bal == null || price == null) return null;
+    return getChainBalance(chainId) * price;
+  }
+
+  /// มูลค่ารวม USD บนเชนนั้น (เหรียญหลัก + โทเค็นที่รู้ราคา)
+  /// ไม่รู้ยอด/ราคาเหรียญหลัก = null (ไม่โชว์ยอดรวมที่ขาดไปครึ่งหนึ่ง)
+  /// โทเค็นที่ไม่รู้ราคา (เหรียญอื่นที่ผู้ใช้เพิ่มเอง) ไม่นับ
+  double? chainValueUsd(int chainId) {
+    final native = nativeValueUsd(chainId);
+    if (native == null) return null;
+    var total = native;
+    for (final t in activeTokens) {
+      if (t.chainId != chainId) continue;
+      total += tokenValueUsd(t) ?? 0;
+    }
+    return total;
+  }
+
   /// ยอดย่อสำหรับแสดงผล — ยังไม่เคยดึงสำเร็จ = "—" (ไม่ใช่ 0 ที่ทำให้ตกใจ)
   String get formattedBalance {
     if (_balanceWei == null) return '—';
@@ -212,6 +276,7 @@ class WalletProvider extends ChangeNotifier {
     await PriceService.loadLastPrice();
     _priceQuote = PriceService.lastQuote;
     _priceStale = _priceQuote != null;
+    await FiatService.load(); // สกุลเงินที่เลือก (ค่าเริ่มต้นบาท) + อัตราล่าสุดที่บันทึกไว้
     notifyListeners();
   }
 
@@ -416,7 +481,8 @@ class WalletProvider extends ChangeNotifier {
 
   /// ดึงราคาใหม่ — ไม่ได้ก็ใช้ราคาจริงล่าสุด + ติดป้ายว่าเก่า (ห้ามเดาราคา)
   Future<void> refreshPrice() async {
-    final quote = await PriceService.fetchPrice();
+    // อัตราแลกเปลี่ยน/ราคาเหรียญหลักเชนอื่น มีแคชของตัวเอง (ไม่ยิงทุกรอบ)
+    final (quote, _) = await (PriceService.fetchPrice(), FiatService.refresh()).wait;
     if (_disposed) return;
     if (quote != null) {
       _priceQuote = quote;
@@ -724,9 +790,11 @@ class WalletProvider extends ChangeNotifier {
       // 2. ตรวจว่าสัญญายังอยู่ไหม — ตัวที่ตรวจไม่ได้คงสถานะเดิม
       final check = await TokenService.checkContracts(list);
       if (_walletService.activeSlot != slot || _disposed) return;
+      // checkContracts ตรวจเฉพาะ TPIX Chain และคืนเป็นที่อยู่ → แปลงเป็นคีย์ของเชนนั้น
+      String key(String addr) => TokenInfo.keyOf(ChainConfig.tpix.chainId, addr);
       _missingContracts = {
-        ..._missingContracts.difference(check.present),
-        ...check.missing,
+        ..._missingContracts.difference(check.present.map(key).toSet()),
+        ...check.missing.map(key),
       };
       notifyListeners();
       if (list.length != before || check.missing.isNotEmpty) {
@@ -750,9 +818,10 @@ class WalletProvider extends ChangeNotifier {
   }
 
   /// Remove a token (UI ต้องถามยืนยันก่อนเรียกเสมอ)
-  Future<void> removeToken(String contractAddress) async {
-    await DbService.removeToken(contractAddress, _walletService.activeSlot);
-    final key = contractAddress.toLowerCase();
+  /// [chainId] ต้องเป็นเชนของโทเค็นนั้น — ของเดิมลบได้แค่บน TPIX Chain (โทเค็นเชนอื่นลบไม่ออก)
+  Future<void> removeToken(String contractAddress, {int chainId = 4289}) async {
+    await DbService.removeToken(contractAddress, _walletService.activeSlot, chainId: chainId);
+    final key = TokenInfo.keyOf(chainId, contractAddress);
     _tokenBalancesRaw.remove(key);
     _staleTokenBalances.remove(key);
     _missingContracts.remove(key);
