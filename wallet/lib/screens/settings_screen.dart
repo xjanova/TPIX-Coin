@@ -31,6 +31,7 @@ import '../widgets/obsidian/obsidian_screen_dim.dart';
 import '../widgets/obsidian/obsidian_sheet_frame.dart';
 import '../widgets/obsidian/obsidian_toggle.dart';
 import '../widgets/tpix_coin_logo.dart';
+import '../widgets/tx_auth.dart' show authorizeTransaction;
 import 'identity_screen.dart';
 import 'obsidian_tabs.dart';
 import 'receive_screen.dart';
@@ -658,6 +659,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     if (confirmed != true || !mounted) return;
+    // ★ เดิมกดยืนยันกล่องเดียวก็ลบทุกกระเป๋า (แต่แค่ดูวลีกู้คืนยังต้องใส่ PIN) → ยืนยันตัวตนก่อนลบ
+    //   ยกเลิก/ไม่ผ่าน = ไม่ลบอะไร
+    final authed = await authorizeTransaction(context, reason: l.t('settings.deleteAuthReason'));
+    if (!authed || !mounted) return;
     await context.read<WalletProvider>().deleteWallet();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(

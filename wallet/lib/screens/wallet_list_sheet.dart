@@ -10,6 +10,7 @@ import '../services/synth_service.dart';
 import '../widgets/obsidian/obsidian.dart';
 import '../widgets/obsidian/obsidian_list_group.dart';
 import '../widgets/obsidian/obsidian_sheet_frame.dart';
+import '../widgets/tx_auth.dart' show authorizeTransaction;
 
 /// Bottom sheet for managing multiple wallets
 class WalletListSheet extends StatelessWidget {
@@ -445,6 +446,9 @@ class WalletListSheet extends StatelessWidget {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
+              // ลบกระเป๋า = กู้คืนไม่ได้ถ้าไม่มีวลีสำรอง → ยืนยันตัวตนก่อน (ยกเลิก/ไม่ผ่าน = ไม่ลบ)
+              final authed = await authorizeTransaction(context, reason: l.t('wallets.deleteAuthReason'));
+              if (!authed || !context.mounted) return;
               await wallet.deleteWalletBySlot(info.slot);
               if (context.mounted && wallet.walletCount == 0) {
                 Navigator.pop(context); // Close sheet
