@@ -692,6 +692,8 @@ class _IdentityScreenState extends State<IdentityScreen> with TickerProviderStat
                     const SizedBox(height: TpixGap.sm),
                     TextField(
                       controller: controllers[i][1],
+                      // คำตอบคือกุญแจกู้คืน — ห้ามคีย์บอร์ดจำ (โหมดไม่ระบุตัวตน) ไม่ให้ไปโผล่เป็นคำแนะนำในแอปอื่น
+                      enableIMEPersonalizedLearning: false,
                       style: TextStyle(color: c.text, fontSize: 14),
                       decoration: _inputDeco(hint: l.t('identity.answerPlaceholder'), prefix: Icons.key_rounded),
                     ),
@@ -1039,6 +1041,7 @@ class _IdentityScreenState extends State<IdentityScreen> with TickerProviderStat
                     const SizedBox(height: TpixGap.sm),
                     TextField(
                       controller: answerControllers[i],
+                      enableIMEPersonalizedLearning: false, // คำตอบคือกุญแจกู้คืน — ห้ามคีย์บอร์ดจำ
                       style: TextStyle(color: c.text, fontSize: 14),
                       decoration: _inputDeco(hint: l.t('identity.answerPlaceholder'), prefix: Icons.key_rounded),
                     ),

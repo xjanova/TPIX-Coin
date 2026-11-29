@@ -179,6 +179,8 @@ class _ImportScreenState extends State<ImportScreen> with SecureScreenMixin<Impo
                     maxLines: 4,
                     autocorrect: false,
                     enableSuggestions: false,
+                    // คีย์บอร์ดห้ามจำคำที่พิมพ์ (โหมดไม่ระบุตัวตน) — 12 คำ/กุญแจไม่ไปค้างในพจนานุกรมหรือ sync ของคีย์บอร์ด
+                    enableIMEPersonalizedLearning: false,
                     style: st.mono(fontSize: 14, color: ObsidianColors.text, height: 1.5),
                     decoration: _obsField(_isMnemonic ? l.t('import.hintMnemonic') : l.t('import.hintKey')),
                   ),
@@ -283,11 +285,13 @@ class _ImportScreenState extends State<ImportScreen> with SecureScreenMixin<Impo
 
                 // Key / Seed input — ปิดคำแนะนำ/แก้คำอัตโนมัติเหมือนธีม Obsidian:
                 // แถบคำแนะนำเป็นหน้าต่างของคีย์บอร์ด FLAG_SECURE บังไม่ถึง (อัดจอแล้วเห็นคำที่กำลังพิมพ์)
+                // และห้ามคีย์บอร์ดจำคำที่พิมพ์ (โหมดไม่ระบุตัวตน) — ไม่ไปค้างในพจนานุกรมหรือ sync ของคีย์บอร์ด
                 TextField(
                   controller: _controller,
                   maxLines: 4,
                   autocorrect: false,
                   enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
                   style: TextStyle(color: c.text, fontSize: 15),
                   decoration: InputDecoration(
                     hintText: _isMnemonic ? l.t('import.hintMnemonic') : l.t('import.hintKey'),
