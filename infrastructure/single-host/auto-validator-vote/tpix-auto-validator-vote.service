@@ -1,0 +1,34 @@
+# /etc/systemd/system/tpix-auto-validator-vote.service
+# โหวต auth อัตโนมัติให้โหนดที่ผ่านการอนุมัติบนเชนครบ — ดู README.md ในโฟลเดอร์เดียวกัน
+# log: journalctl -u tpix-auto-validator-vote -f   (ระดับ alert: journalctl -u tpix-auto-validator-vote -p alert)
+# หยุดชั่วคราว: sudo touch /var/lib/tpix-auto-validator-vote/PAUSE   ปิดถาวร: sudo systemctl disable --now tpix-auto-validator-vote
+[Unit]
+Description=TPIX auto validator vote (IBFT auth for fully approved nodes)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/tpix-auto-validator-vote.env
+ExecStartPre=-/usr/bin/docker rm -f tpix-auto-validator-vote
+# --network host: RPC 127.0.0.1:8545 ของ tpix-validator-1 + https://tpix.online
+# docker.sock: docker exec เข้า validator (gRPC 127.0.0.1:10000 อยู่ในคอนเทนเนอร์)
+# /run อ่านอย่างเดียว: ตรวจ /run/tpix-chain-maint.lock (งานบำรุงรักษา → ข้ามรอบ)
+ExecStart=/usr/bin/docker run --rm --name tpix-auto-validator-vote \
+  --network host \
+  --env-file /etc/tpix-auto-validator-vote.env \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/tpix-auto-validator-vote:/state \
+  -v /run:/hostrun:ro \
+  --memory 256m --cpus 0.5 \
+  tpix-auto-validator-vote:local
+ExecStop=/usr/bin/docker stop -t 20 tpix-auto-validator-vote
+Restart=always
+RestartSec=30
+# บรรทัดขึ้นต้น <N> = ระดับ syslog
+SyslogIdentifier=tpix-auto-validator-vote
+SyslogLevelPrefix=yes
+
+[Install]
+WantedBy=multi-user.target
