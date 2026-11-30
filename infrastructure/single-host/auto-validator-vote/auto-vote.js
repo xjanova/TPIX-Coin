@@ -2,7 +2,8 @@
 /**
  * auto-vote.js — โหวต "auth" ให้โหนดที่ผ่านการอนุมัติบนเชนครบทุกข้อ เข้าเป็น validator IBFT อัตโนมัติ
  *
- * รันบนเครื่องเชน (123.253.62.252) ในคอนเทนเนอร์เล็ก ๆ (Dockerfile ในโฟลเดอร์นี้) ที่เห็น docker.sock
+ * รันบนเครื่องเชน (123.253.62.252) ในคอนเทนเนอร์เล็ก ๆ (Dockerfile ในโฟลเดอร์นี้) ผู้ใช้ไม่ใช่ root
+ * คุยกับ docker ผ่าน socket proxy (DOCKER_HOST=tcp://tpix-autovote-dockerproxy:2375 — ไม่เห็น docker.sock เอง)
  * แล้วสั่ง `docker exec <validator> polygon-edge ibft propose … --vote auth` กับ validator ที่รันอยู่ในเครื่องนี้
  * (1–4 ตัว — validator ที่ย้ายไปเครื่องอื่นมีตัวโหวตของเครื่องนั้นเอง)
  * เกณฑ์อยู่ใน lib.js · ลำดับในรอบอยู่ใน watcher.js
@@ -24,6 +25,7 @@ const { execFile } = require('child_process');
 const { ethers } = require('ethers');
 const lib = require('./lib');
 const { createWatcher } = require('./watcher');
+const { createBindingsClient } = require('./bindings-client');
 
 const env = process.env;
 const args = new Set(process.argv.slice(2));
@@ -77,8 +79,19 @@ function run(cmd, argv, timeout = 20000) {
     });
 }
 
+/**
+ * ยังไม่มีไฟล์ (ติดตั้งใหม่) = ยังไม่เคยเสนอใคร · อ่าน/แปลงไม่ได้ = โยน → watcher ไม่เสนอใครจนกว่าจะแก้
+ * (เริ่มด้วยตัวจำกัดอัตราว่าง ๆ เมื่อไฟล์พัง = ปลดด่าน "ชั่วโมงละครั้ง" ทิ้งเงียบ ๆ)
+ */
 function loadState() {
-    try { return JSON.parse(fs.readFileSync(CFG.stateFile, 'utf8')); } catch { return { proposals: {} }; }
+    let text;
+    try {
+        text = fs.readFileSync(CFG.stateFile, 'utf8');
+    } catch (e) {
+        if (e && e.code === 'ENOENT') return { proposals: {} };
+        throw e;
+    }
+    return JSON.parse(text);
 }
 function saveState(state) {
     fs.mkdirSync(path.dirname(CFG.stateFile), { recursive: true });
@@ -124,16 +137,9 @@ const provider = new ethers.JsonRpcProvider(CFG.rpcUrl, lib.CHAIN_ID, { staticNe
 const registry = new ethers.Contract(CFG.registry, REGISTRY_ABI, provider);
 const kyc = new ethers.Contract(CFG.kyc, KYC_ABI, provider);
 
-async function fetchBindings() {
-    const res = await fetch(CFG.bindingsUrl, {
-        headers: { Accept: 'application/json', 'User-Agent': 'tpix-auto-validator-vote/1.0' },
-        signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(`bindings endpoint answered ${res.status}`);
-    const body = await res.json();
-    if (!body || body.success !== true || !Array.isArray(body.data)) throw new Error('bindings endpoint: unexpected body');
-    return body.data;
-}
+// ทุกหน้า · หน้าละไม่เกิน 2 MB · หน้าละไม่เกิน 15 วินาที · ถูกตัด/ใหญ่ผิดปกติ = alert และข้ามรอบ
+const bindingsClient = createBindingsClient({ url: CFG.bindingsUrl });
+const fetchBindings = () => bindingsClient.fetchAll();
 
 const watcher = createWatcher(CFG, {
     run,

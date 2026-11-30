@@ -5,7 +5,8 @@
  *   1. ข้ามรอบถ้า: มีไฟล์หยุด · มีงานบำรุงรักษาถือ /run/tpix-chain-maint.lock · ไม่มี validator ในเครื่องรัน ·
  *      หัวเชนเก่ากว่า maxHeadAge (เชนไม่เดิน) · อ่านชุด IBFT / รายการผูกกุญแจ / candidates ไม่ได้
  *   2. กระเป๋าทุกใบใน NodeRegistryV2 (operators[]) → lib.evaluateCandidate
- *   3. ผ่านเกณฑ์ > maxBatch ตัวพร้อมกัน → ไม่เสนอเลย + alert
+ *   3. ตัวใหม่ (ยังไม่อยู่ใน `ibft candidates`) ผ่านเกณฑ์ > maxBatch ตัวพร้อมกัน → ไม่เสนอเลย + alert (ชั่วโมงละครั้ง)
+ *      ไฟล์ state อ่านไม่ได้และไม่มีบันทึกในหน่วยความจำ → ไม่เสนอเลย + alert
  *   4. ข้าม: อยู่ใน `ibft candidates` ของทุกตัวแล้ว · เสนอไปแล้วในชั่วโมงนี้ · BLS ซ้ำกับตัวในชุด ·
  *      (requirePeer) node ID ยังไม่เป็นเพียร์กับ validator หรือ bootnode ในเครื่องนี้
  *   5. `ibft propose … --vote auth` บน validator ในเครื่องที่ยังไม่ได้เสนอ — ไม่มีทางสั่ง drop
@@ -22,15 +23,69 @@ const lib = require('./lib');
  * @param {object} d     deps: run, chain{latestBlock,operatorCount,operatorAt,nodeInfo,kycApproved},
  *                       fetchBindings, recoverAddress, now, log, alert, loadState, saveState, exists, maintenanceHeld
  */
+const ALERT_REPEAT_SECONDS = 3600;
+
 function createWatcher(cfg, d) {
-    const edge = (container, argv) => d.run(cfg.docker, ['exec', container, 'polygon-edge', ...argv, '--grpc-address', cfg.grpc]);
+    /** ทุกคำสั่ง docker ผ่านที่นี่ — argv นอกรายการ lib.dockerArgvAllowed ไม่ถูกส่งเลย */
+    async function docker(argv) {
+        if (!lib.dockerArgvAllowed(argv)) {
+            d.log('err', 'docker_refused', { argv: argv.slice(0, 4) });
+            return { ok: false, code: -1, stdout: '', stderr: 'refused by allowlist' };
+        }
+        return d.run(cfg.docker, argv);
+    }
+    const edge = (container, argv) => docker(['exec', container, 'polygon-edge', ...argv, '--grpc-address', cfg.grpc]);
+
+    // alert ซ้ำเรื่องเดิมได้ไม่เกินชั่วโมงละครั้ง (ตัวโหวตรันทุกนาที — ไม่งั้นท่วม webhook)
+    const lastAlert = new Map();
+    async function alertOnce(key, message, fields) {
+        const now = d.now();
+        const last = lastAlert.get(key);
+        if (Number.isFinite(last) && now >= last && now - last < ALERT_REPEAT_SECONDS) {
+            d.log('warning', 'alert_suppressed', { key, message });
+            return;
+        }
+        lastAlert.set(key, now);
+        await d.alert(message, fields);
+    }
+
+    // ตัวจำกัดอัตราในหน่วยความจำ — แหล่งจริงระหว่างที่โปรเซสยังรัน ไฟล์เป็นแค่สำเนาไว้ข้ามรีสตาร์ท
+    // null = ยังไม่เคยอ่านไฟล์สำเร็จ (ห้ามเสนอใคร)
+    let mem = null;
+
+    /** @returns {object|null} state ที่ใช้ได้ หรือ null = ไม่รู้ว่าเคยเสนอใครไปบ้าง ห้ามเสนอ */
+    async function currentState(now) {
+        let fromFile;
+        try {
+            fromFile = d.loadState();
+            if (!lib.isValidState(fromFile)) throw new Error('state file has the wrong shape');
+        } catch (e) {
+            await alertOnce('state_unreadable', 'auto-vote state file unreadable — rate limiter cannot be trusted', {
+                error: String((e && e.message) || e), using_memory: mem !== null,
+            });
+            if (mem === null) return null;
+            return mem;
+        }
+        mem = lib.pruneState(lib.mergeState(mem || { proposals: {} }, fromFile), now);
+        return mem;
+    }
+
+    function persist() {
+        try {
+            d.saveState(mem);
+            return true;
+        } catch (e) {
+            d.log('err', 'state_save_failed', { error: String((e && e.message) || e) });
+            return false;
+        }
+    }
 
     async function tick() {
         const log = d.log;
         if (d.exists(cfg.pauseFile)) return log('notice', 'skip_tick', { reason: 'paused', pause_file: cfg.pauseFile });
         if (await d.maintenanceHeld()) return log('notice', 'skip_tick', { reason: 'maintenance_lock_held' });
 
-        const ps = await d.run(cfg.docker, ['ps', '--filter', 'status=running', '--format', '{{.Names}}']);
+        const ps = await docker(['ps', '--filter', 'status=running', '--format', '{{.Names}}']);
         if (!ps.ok) return log('err', 'skip_tick', { reason: 'docker_ps_failed', stderr: ps.stderr.trim().slice(0, 300) });
         const containers = lib.localValidators(ps.stdout);
         if (containers.length === 0) return log('warning', 'skip_tick', { reason: 'no_local_validator_running' });
@@ -51,7 +106,9 @@ function createWatcher(cfg, d) {
 
         let rows;
         try { rows = await d.fetchBindings(); } catch (e) {
-            return log('err', 'skip_tick', { reason: 'bindings_unreadable', error: String(e.message || e) });
+            const error = String((e && e.message) || e);
+            if (e && e.alert) await alertOnce('bindings', `bindings list rejected: ${error}`, {});
+            return log('err', 'skip_tick', { reason: 'bindings_unreadable', error });
         }
         const { byWallet, conflicts } = lib.indexBindings(rows);
         for (const w of conflicts) log('warning', 'decision', { staking_wallet: w, eligible: false, reason: 'binding_conflict' });
@@ -92,9 +149,13 @@ function createWatcher(cfg, d) {
             candidatesByContainer.set(c, lib.parseCandidates(r.stdout));
         }
 
-        let state = lib.pruneState(d.loadState(), now);
+        const state = await currentState(now);
+        if (state === null) {
+            for (const e of eligible) log('err', 'skip_candidate', { address: e.address, reason: 'state_unreadable' });
+            return { eligible: eligible.length, proposed: [] };
+        }
         const plan = lib.planProposals(eligible, { state, now, candidatesByContainer, cooldown: cfg.cooldown, maxBatch: cfg.maxBatch });
-        if (plan.alert) await d.alert(plan.alert, { eligible: eligible.map((e) => ({ staking_wallet: e.wallet, validator_address: e.address })) });
+        if (plan.alert) await alertOnce('too_many_eligible', plan.alert, { eligible: eligible.map((e) => ({ staking_wallet: e.wallet, validator_address: e.address })) });
         for (const s of plan.skipped) log('notice', 'skip_candidate', s);
 
         const setSize = snapshot.addresses.size;
@@ -128,19 +189,19 @@ function createWatcher(cfg, d) {
 
             // vote เป็นค่าคงที่ "auth" — โค้ดนี้ไม่มีทางถอดใครออก
             const argv = ['ibft', 'propose', '--addr', p.address, '--bls', p.bls_public_key, '--vote', 'auth'];
+            // จดในหน่วยความจำ "ก่อน" ยิง — ยิงสำเร็จบางส่วน/ล้มเหลว/โยนกลางทาง ก็ไม่ยิงซ้ำภายในชั่วโมง
+            mem = lib.recordProposal(mem, p.address, now);
             let ok = 0;
             for (const c of p.containers) {
                 const r = await edge(c, argv);
                 if (r.ok) ok++;
                 log(r.ok ? 'notice' : 'err', 'propose_result', { container: c, address: p.address, ok: r.ok, stderr: r.ok ? undefined : r.stderr.trim().slice(0, 300) });
             }
-            // บันทึกแม้สำเร็จบางส่วน/ล้มเหลว — ไม่ยิงซ้ำภายในชั่วโมง
-            state = lib.recordProposal(state, p.address, now);
-            d.saveState(state);
+            if (!persist()) await alertOnce('state_save', 'auto-vote state file not writable — rate limit kept in memory only (lost on restart)', { address: p.address });
             proposed.push({ address: p.address, ok });
             if (ok === 0) await d.alert('auth proposal failed on every local validator', { address: p.address });
         }
-        if (!cfg.dryRun) d.saveState(state);
+        if (!cfg.dryRun && !persist()) await alertOnce('state_save', 'auto-vote state file not writable — rate limit kept in memory only (lost on restart)', {});
         return { eligible: eligible.length, proposed };
     }
 

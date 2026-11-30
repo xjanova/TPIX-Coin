@@ -4,8 +4,10 @@
  * เกณฑ์ "พร้อมโหวตเข้า" ต้องตรงกับแอปเดสก์ท็อป (TPIX-Masternode) ทุกข้อ:
  *   1. NodeRegistryV2: โหนดของกระเป๋าที่ stake  status = Active (1)  และ  tier = Validator (3)
  *   2. ValidatorKYC.isApproved(stakingWallet) = true
- *   3. มีการผูกกุญแจ {staking_wallet, validator_address, bls_public_key, node_id, message, signature}
+ *   3. มีการผูกกุญแจ {staking_wallet, validator_address, bls_public_key, node_id, message, signature, validator_signature}
  *      - signature (personal_sign) กู้คืนได้ staking_wallet
+ *      - validator_signature (personal_sign ข้อความเดียวกัน) กู้คืนได้ validator_address — พิสูจน์ว่าคนผูกถือกุญแจ
+ *        validator จริง (ไม่งั้นใครก็ผูกที่อยู่ของคนอื่นเข้ากับ stake ตัวเองได้ — เหมือน ValidatorKeyBindingService::bind)
  *      - message เป็นข้อความผูกกุญแจของเชน 4289 ของกระเป๋านี้ และมี validator_address + bls ตัวเดียวกัน
  *        (รูปแบบ = TPIX-Masternode electron/validator-binding.js buildBindingMessage)
  *   4. validator_address ยังไม่อยู่ในชุด IBFT ปัจจุบัน
@@ -28,6 +30,10 @@ const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 const BLS_RE = /^0x[0-9a-f]{96}$/;
 const NODE_ID_RE = /^16Uiu2HA[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 const SIG_RE = /^0x[0-9a-fA-F]{130}$/;
+/** container ที่ exec เข้าได้ — ชื่อตรงตัวเท่านั้น */
+const VALIDATOR_CONTAINER_RE = /^tpix-validator-[1-9]$/;
+const EXEC_CONTAINER_RE = /^(tpix-validator-[1-9]|tpix-bootnode)$/;
+const GRPC_RE = /^[A-Za-z0-9.-]+:\d{1,5}$/;
 
 const lower = (v) => String(v ?? '').trim().toLowerCase();
 
@@ -64,11 +70,15 @@ function checkBinding(raw, stakingWallet, recoverAddress) {
         node_id: String(raw.node_id ?? ''),
         message: raw.message,
         signature: String(raw.signature ?? ''),
+        validator_signature: String(raw.validator_signature ?? ''),
     };
     if (b.staking_wallet !== wallet) return { ok: false, reason: 'binding_wallet_mismatch' };
     if (!ADDRESS_RE.test(b.validator_address)) return { ok: false, reason: 'bad_validator_address' };
     if (!BLS_RE.test(b.bls_public_key)) return { ok: false, reason: 'bad_bls_key' };
     if (!SIG_RE.test(b.signature)) return { ok: false, reason: 'bad_signature_format' };
+    if (!b.validator_signature) return { ok: false, reason: 'no_validator_signature' };
+    if (!SIG_RE.test(b.validator_signature)) return { ok: false, reason: 'bad_validator_signature_format' };
+    if (b.validator_address === wallet) return { ok: false, reason: 'validator_is_staking_wallet' };
 
     const m = parseBindingMessage(b.message);
     if (!m) return { ok: false, reason: 'bad_message' };
@@ -84,6 +94,14 @@ function checkBinding(raw, stakingWallet, recoverAddress) {
         return { ok: false, reason: 'signature_unrecoverable' };
     }
     if (recovered !== wallet) return { ok: false, reason: 'signature_not_from_staking_wallet' };
+
+    let recoveredValidator;
+    try {
+        recoveredValidator = lower(recoverAddress(b.message, b.validator_signature));
+    } catch {
+        return { ok: false, reason: 'validator_signature_unrecoverable' };
+    }
+    if (recoveredValidator !== b.validator_address) return { ok: false, reason: 'signature_not_from_validator_key' };
 
     // node_id ใช้แค่ตรวจเพียร์ก่อนโหวต — เอาจากข้อความที่เซ็นแล้วเท่านั้น
     const nodeId = m.node_id && NODE_ID_RE.test(m.node_id) ? m.node_id : null;
@@ -163,9 +181,31 @@ function pruneState(state, now, keep = 7 * 24 * 3600) {
 }
 
 /**
+ * ไฟล์ state ที่อ่านมาหน้าตาถูกไหม — ผิดรูป = ไม่เชื่อ (อย่าเริ่มด้วยตัวจำกัดอัตราว่างเปล่า)
+ * @returns {boolean}
+ */
+function isValidState(state) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
+    const p = state.proposals;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+    return Object.values(p).every((t) => Number.isFinite(t));
+}
+
+/** รวมสองบันทึก — เอาเวลาล่าสุดของแต่ละที่อยู่ (หน่วยความจำ ∪ ไฟล์) */
+function mergeState(a, b) {
+    const proposals = { ...((a && a.proposals) || {}) };
+    for (const [addr, t] of Object.entries((b && b.proposals) || {})) {
+        if (!Number.isFinite(t)) continue;
+        if (!Number.isFinite(proposals[addr]) || t > proposals[addr]) proposals[addr] = t;
+    }
+    return { ...(a || {}), ...(b || {}), proposals };
+}
+
+/**
  * จากรายชื่อที่ผ่านเกณฑ์ → ตัดสินว่าจะเสนอใคร
- *   - มากกว่า maxBatch ตัวพร้อมกัน = ผิดปกติ → ไม่เสนอเลย + alert
  *   - อยู่ใน `ibft candidates` ของ validator ทุกตัวในเครื่องแล้ว → ข้าม (กำลังเสนออยู่)
+ *   - ตัว "ใหม่" (ยังไม่อยู่ใน candidates ของ validator ตัวไหนเลย) มากกว่า maxBatch พร้อมกัน = ผิดปกติ
+ *     → ไม่เสนอใครเลย + alert  (ตัวที่เสนอค้างอยู่แล้วไม่นับ — ไม่งั้นค้างไว้ 4 ตัวก็ล็อกทั้งระบบ)
  *   - เสนอไปแล้วในชั่วโมงนี้ → ข้าม
  *
  * @param {Array<{address:string}>} eligible
@@ -177,14 +217,16 @@ function pruneState(state, now, keep = 7 * 24 * 3600) {
  */
 function planProposals(eligible, { state, now, candidatesByContainer, cooldown = DEFAULT_COOLDOWN_SECONDS, maxBatch = DEFAULT_MAX_BATCH }) {
     const skipped = [];
-    if (eligible.length > maxBatch) {
+    const containers = [...candidatesByContainer.keys()];
+    const pendingSomewhere = (addr) => containers.some((c) => candidatesByContainer.get(c).has(addr));
+    const fresh = eligible.filter((e) => !pendingSomewhere(lower(e.address)));
+    if (fresh.length > maxBatch) {
         return {
-            alert: `${eligible.length} candidates eligible at once (max ${maxBatch}) — proposing none`,
+            alert: `${fresh.length} new candidates eligible at once (max ${maxBatch}) — proposing none`,
             propose: [],
-            skipped: eligible.map((e) => ({ address: e.address, reason: 'too_many_eligible' })),
+            skipped: eligible.map((e) => ({ address: lower(e.address), reason: 'too_many_eligible' })),
         };
     }
-    const containers = [...candidatesByContainer.keys()];
     const propose = [];
     for (const e of eligible) {
         const addr = lower(e.address);
@@ -233,8 +275,40 @@ function parsePeers(text) {
 }
 
 /** ชื่อ container validator ในเครื่องที่รันอยู่ (ผลของ docker ps --format {{.Names}}) */
-function localValidators(psOutput, pattern = /^tpix-validator-\d+$/) {
+function localValidators(psOutput, pattern = VALIDATOR_CONTAINER_RE) {
     return String(psOutput).split(/\r?\n/).map((s) => s.trim()).filter((s) => pattern.test(s)).sort();
+}
+
+// ── ด่านคำสั่ง docker: สิ่งเดียวที่โค้ดนี้ส่งเข้า docker ได้ ──────────────────────────────────
+// (ด่านที่สองหลัง socket proxy — proxy กรองตาม path ของ API แต่ตรวจ argv ข้างใน exec ไม่ได้)
+
+const PS_ARGV = ['ps', '--filter', 'status=running', '--format', '{{.Names}}'];
+
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * argv ที่ส่งให้ `docker` ได้ — นอกนั้นปฏิเสธทั้งหมด:
+ *   ps --filter status=running --format {{.Names}}
+ *   exec <tpix-validator-[1-9]|tpix-bootnode> polygon-edge ibft snapshot|candidates --json --grpc-address <host:port>
+ *   exec <tpix-validator-[1-9]>               polygon-edge ibft propose --addr <0x40> --bls <0x96> --vote auth --grpc-address <host:port>
+ *   exec <tpix-validator-[1-9]|tpix-bootnode> polygon-edge peers list --json --grpc-address <host:port>   (อ่านอย่างเดียว — ด่านเพียร์)
+ * @returns {boolean}
+ */
+function dockerArgvAllowed(argv) {
+    if (!Array.isArray(argv) || !argv.every((a) => typeof a === 'string')) return false;
+    if (same(argv, PS_ARGV)) return true;
+    if (argv[0] !== 'exec' || !EXEC_CONTAINER_RE.test(argv[1]) || argv[2] !== 'polygon-edge') return false;
+    const rest = argv.slice(3);
+    const n = rest.length;
+    if (n < 2 || rest[n - 2] !== '--grpc-address' || !GRPC_RE.test(rest[n - 1])) return false;
+    const cmd = rest.slice(0, n - 2);
+    if (same(cmd, ['ibft', 'snapshot', '--json']) || same(cmd, ['ibft', 'candidates', '--json'])) return true;
+    if (same(cmd, ['peers', 'list', '--json'])) return true;
+    return cmd.length === 8 && VALIDATOR_CONTAINER_RE.test(argv[1])
+        && cmd[0] === 'ibft' && cmd[1] === 'propose'
+        && cmd[2] === '--addr' && ADDRESS_RE.test(cmd[3])
+        && cmd[4] === '--bls' && BLS_RE.test(cmd[5])
+        && cmd[6] === '--vote' && cmd[7] === 'auth';
 }
 
 module.exports = {
@@ -250,12 +324,17 @@ module.exports = {
     checkBinding,
     evaluateCandidate,
     indexBindings,
+    VALIDATOR_CONTAINER_RE,
+    EXEC_CONTAINER_RE,
     canPropose,
     recordProposal,
     pruneState,
+    isValidState,
+    mergeState,
     planProposals,
     parseSnapshot,
     parseCandidates,
     parsePeers,
     localValidators,
+    dockerArgvAllowed,
 };

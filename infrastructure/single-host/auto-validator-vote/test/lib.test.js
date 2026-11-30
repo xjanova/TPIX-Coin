@@ -33,7 +33,7 @@ function message({ chainId = 4289, stakingWallet = W, validatorAddress = V, blsP
     ].join('\n');
 }
 
-async function binding(over = {}, msgOver = {}, signer = wallet) {
+async function binding(over = {}, msgOver = {}, signer = wallet, validatorSigner = validatorKey) {
     const msg = message(msgOver);
     return {
         staking_wallet: W,
@@ -42,6 +42,7 @@ async function binding(over = {}, msgOver = {}, signer = wallet) {
         node_id: NODE_ID,
         message: msg,
         signature: await signer.signMessage(msg),
+        validator_signature: await validatorSigner.signMessage(msg),
         updated_at: '2026-11-30T00:00:00+00:00',
         ...over,
     };
@@ -104,6 +105,25 @@ test('signature must recover to the staking wallet', async () => {
     assert.equal((await evaluate({ binding: await binding({}, {}, other) })).reason, 'signature_not_from_staking_wallet');
     assert.equal((await evaluate({ binding: await binding({ signature: '0x' + '00'.repeat(65) }) })).reason, 'signature_unrecoverable');
     assert.equal((await evaluate({ binding: await binding({ signature: '0x1234' }) })).reason, 'bad_signature_format');
+});
+
+test('validator_signature is required and must recover to validator_address', async () => {
+    assert.equal((await evaluate({ binding: await binding({ validator_signature: undefined }) })).reason, 'no_validator_signature');
+    assert.equal((await evaluate({ binding: await binding({ validator_signature: '' }) })).reason, 'no_validator_signature');
+    assert.equal((await evaluate({ binding: await binding({ validator_signature: '0x1234' }) })).reason, 'bad_validator_signature_format');
+    // ลายเซ็นจริงแต่ไม่ใช่กุญแจ validator — กระเป๋าที่ stake เซ็นแทน / กุญแจอื่น
+    assert.equal((await evaluate({ binding: await binding({}, {}, wallet, wallet) })).reason, 'signature_not_from_validator_key');
+    assert.equal((await evaluate({ binding: await binding({}, {}, wallet, other) })).reason, 'signature_not_from_validator_key');
+    assert.equal((await evaluate({ binding: await binding({ validator_signature: '0x' + '00'.repeat(65) }) })).reason, 'validator_signature_unrecoverable');
+    // ลายเซ็น validator ของข้อความอื่น (เช่น signed_at อื่น) ใช้ไม่ได้
+    const otherMsgSig = await validatorKey.signMessage(message({ signedAt: 1 }));
+    assert.equal((await evaluate({ binding: await binding({ validator_signature: otherMsgSig }) })).reason, 'signature_not_from_validator_key');
+});
+
+test('validator address equal to the staking wallet is refused', async () => {
+    const msg = message({ validatorAddress: W });
+    const b = { ...(await binding({ validator_address: W })), message: msg, signature: await wallet.signMessage(msg), validator_signature: await wallet.signMessage(msg) };
+    assert.equal((await evaluate({ binding: b })).reason, 'validator_is_staking_wallet');
 });
 
 test('message must carry the same validator address and BLS key, this wallet, chain 4289', async () => {
@@ -219,16 +239,70 @@ test('plan: rate limited candidate is skipped, others go ahead', () => {
     assert.deepEqual(plan.skipped, [{ address: V, reason: 'rate_limited' }]);
 });
 
-test('plan: more than 3 eligible at once → propose none and alert', () => {
+test('plan: more than 3 NEW eligible at once → propose none and alert', () => {
     const many = [cand(1), cand(2), cand(3), cand(4)];
     const plan = lib.planProposals(many, { state: {}, now: 1, candidatesByContainer: containers({ 'tpix-validator-1': [] }) });
-    assert.match(plan.alert, /4 candidates eligible at once/);
+    assert.match(plan.alert, /4 new candidates eligible at once/);
     assert.deepEqual(plan.propose, []);
     assert.equal(plan.skipped.length, 4);
 
     const three = lib.planProposals(many.slice(0, 3), { state: {}, now: 1, candidatesByContainer: containers({ 'tpix-validator-1': [] }) });
     assert.equal(three.alert, null);
     assert.equal(three.propose.length, 3);
+});
+
+test('plan: candidates already pending in ibft candidates do not count toward the batch cap', () => {
+    const many = [cand(1), cand(2), cand(3), cand(4), cand(5)];
+    // 2 ตัวเสนอค้างอยู่แล้ว (ตัวหนึ่งค้างแค่บางเครื่อง) → ใหม่จริง 3 ตัว = ไม่เกินเพดาน
+    const plan = lib.planProposals(many, {
+        state: {}, now: 1,
+        candidatesByContainer: containers({ 'tpix-validator-1': [cand(1).address, cand(2).address], 'tpix-validator-2': [cand(1).address] }),
+    });
+    assert.equal(plan.alert, null);
+    assert.deepEqual(plan.skipped, [{ address: cand(1).address, reason: 'already_in_ibft_candidates' }]);
+    assert.deepEqual(plan.propose.map((p) => p.address), [2, 3, 4, 5].map((n) => cand(n).address));
+    assert.deepEqual(plan.propose[0].containers, ['tpix-validator-2']);
+});
+
+test('state helpers: shape check and merge keeps the latest time', () => {
+    assert.equal(lib.isValidState({ proposals: {} }), true);
+    assert.equal(lib.isValidState({ proposals: { [V]: 5 } }), true);
+    for (const bad of [null, [], 'x', {}, { proposals: [] }, { proposals: null }, { proposals: { [V]: 'x' } }]) {
+        assert.equal(lib.isValidState(bad), false, JSON.stringify(bad));
+    }
+    const m = lib.mergeState({ proposals: { a: 10, b: 50 } }, { proposals: { a: 20, b: 40, c: 5, d: 'x' } });
+    assert.deepEqual(m.proposals, { a: 20, b: 50, c: 5 });
+});
+
+test('dockerArgvAllowed: only the exact commands the watcher needs', () => {
+    const G = ['--grpc-address', '127.0.0.1:10000'];
+    const ok = [
+        ['ps', '--filter', 'status=running', '--format', '{{.Names}}'],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'tpix-validator-9', 'polygon-edge', 'ibft', 'candidates', '--json', ...G],
+        ['exec', 'tpix-bootnode', 'polygon-edge', 'peers', 'list', '--json', ...G],
+        ['exec', 'tpix-validator-2', 'polygon-edge', 'ibft', 'propose', '--addr', V, '--bls', BLS, '--vote', 'auth', ...G],
+    ];
+    for (const a of ok) assert.equal(lib.dockerArgvAllowed(a), true, a.join(' '));
+    const bad = [
+        ['ps', '-a'],
+        ['run', '--privileged', 'alpine'],
+        ['exec', 'tpix-validator-10', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'tpix-validator-0', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'tpix-validator-1-old', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'blockscout', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'tpix-validator-1', 'sh', '-c', 'id'],
+        ['exec', '-u', 'root', 'tpix-validator-1', 'polygon-edge', 'ibft', 'snapshot', '--json', ...G],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'ibft', 'propose', '--addr', V, '--bls', BLS, '--vote', 'drop', ...G],
+        ['exec', 'tpix-bootnode', 'polygon-edge', 'ibft', 'propose', '--addr', V, '--bls', BLS, '--vote', 'auth', ...G],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'ibft', 'propose', '--addr', '0x12', '--bls', BLS, '--vote', 'auth', ...G],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'secrets', 'output', '--json', ...G],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'ibft', 'snapshot', '--json'],
+        ['exec', 'tpix-validator-1', 'polygon-edge', 'ibft', 'snapshot', '--json', '--grpc-address', '1.2.3.4:1;rm'],
+        'exec',
+        null,
+    ];
+    for (const a of bad) assert.equal(lib.dockerArgvAllowed(a), false, JSON.stringify(a));
 });
 
 test('plan: works with a single local validator', () => {
