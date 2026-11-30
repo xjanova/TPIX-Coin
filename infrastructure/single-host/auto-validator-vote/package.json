@@ -1,0 +1,17 @@
+{
+  "name": "tpix-auto-validator-vote",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chain-host watcher: proposes IBFT auth for nodes that pass every on-chain approval (TPIX Chain 4289)",
+  "main": "auto-vote.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node auto-vote.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ethers": "6.13.4"
+  }
+}

@@ -13,7 +13,7 @@
 | 4 | stake 10M TPIX ชั้น Validator | ผู้สมัคร | โปรแกรม TPIX Master Node หรือเว็บ |
 | 5 | รันโหนด `--seal` ให้ซิงก์ถึงบล็อกล่าสุด + เป็นเพียร์กับเครือข่าย | ผู้สมัคร | เซิร์ฟเวอร์ Linux ของผู้สมัคร |
 | 6 | ผูกกุญแจ validator กับกระเป๋าที่ stake (เซ็น 2 ใบ) | ผู้สมัคร | เซิร์ฟเวอร์ (กุญแจ validator) + โปรแกรม (กระเป๋า) |
-| 7 | โหวตเข้า (`ibft propose … --vote auth`) | **เจ้าของเชน** | เครื่องเชน 123.253.62.252 |
+| 7 | โหวตเข้า (`ibft propose … --vote auth`) | **เจ้าของเชน** หรือตัวโหวตอัตโนมัติ (ข้อ 4.1) | เครื่องเชน 123.253.62.252 |
 
 หลังจากนั้นตลอดอายุ: ตัวเฝ้าดู `validators:seal-monitor` (เว็บ) นับรายตัวว่าใครเสนอ/เซ็นรับรองบล็อก
 ถอน stake / ถูก slash / ดับนาน → **เจ้าของต้องโหวตถอดเอง** (ไม่มีอะไรถอดให้อัตโนมัติ)
@@ -112,6 +112,21 @@ for i in 1 2 3 4; do sudo docker exec tpix-validator-$i polygon-edge ibft propos
 sudo docker exec tpix-validator-1 polygon-edge ibft snapshot --grpc-address 127.0.0.1:10000
 ```
 
+## 4.1 ทางอัตโนมัติ — `tpix-auto-validator-vote`
+
+service บนเครื่องเชน (`infrastructure/single-host/auto-validator-vote/` — README มีขั้นติดตั้ง) ทำขั้น 7 ให้เองทุก 60 วิ
+เมื่อกระเป๋าผ่านครบ: โหนด NodeRegistryV2 Active + tier Validator · `ValidatorKYC.isApproved` ·
+การผูกกุญแจจาก `GET /api/v1/validators/key-bindings` ที่ลายเซ็นกู้คืนได้กระเป๋านั้นและข้อความมีที่อยู่ + BLS ตัวเดียวกัน ·
+ที่อยู่ยังไม่อยู่ในชุด — เกณฑ์เดียวกับตัวโหวตในแอปเดสก์ท็อป (validator ที่ย้ายไปเครื่อง Windows โหวตจากแอป)
+
+- โหวตด้วย validator ที่รันอยู่ในเครื่องนี้เท่านั้น (1–4 ตัว) · ส่งได้แค่ `auth` — **ถอดยังเป็นงานมือ (ข้อ 5)**
+- ไม่เสนอซ้ำภายใน 1 ชม./ผู้สมัคร · ข้ามตัวที่อยู่ใน `ibft candidates` แล้ว · ต้องเป็นเพียร์กับ validator/bootnode ในเครื่อง
+- ผ่านเกณฑ์ **เกิน 3 ตัวพร้อมกัน = ไม่เสนอเลย + ALERT** (`journalctl -u tpix-auto-validator-vote -p alert`)
+- ข้ามรอบเมื่อเชนไม่เดิน / มีงานถือ `/run/tpix-chain-maint.lock` / อ่านชุดหรือรายการผูกไม่ได้
+- ติดตั้งในโหมดซ้อม (`TPIX_AUTOVOTE_DRY_RUN=1`) ดู log ก่อนเปิดจริง · หยุดชั่วคราว `touch /var/lib/tpix-auto-validator-vote/PAUSE` ·
+  ปิด `systemctl disable --now tpix-auto-validator-vote`
+- หลังตัวใหม่เข้าชุด ยังต้องดู "เซ็น %" ที่ /admin/validators เหมือนทางมือ — ค้าง 0 เกิน 5 นาที = โหวตถอดด้วยมือ
+
 ## 5. ถอดออก
 
 เมื่อ: ถอน stake (deregister) · ถูก slash · ดับเกิน 30 นาที · กุญแจรั่ว · ผู้ให้บริการขอออก
@@ -146,6 +161,7 @@ sudo bash infrastructure/single-host/validator-vote.sh status   # ชุด + �
 | API ผูกกุญแจ + ตรวจลายเซ็น 2 ใบ | ThaiXTrade `POST /api/v1/validators/key-binding`, `ValidatorKeyBindingService` |
 | ตัวเฝ้าดูการปิดบล็อกรายตัว | ThaiXTrade `validators:seal-monitor` (`SealMonitor`, `IbftExtraDecoder`) |
 | สคริปต์โหวต | TPIX-Coin `infrastructure/single-host/validator-vote.sh` (+ `tests/validator-vote.test.sh`) |
+| ตัวโหวตอัตโนมัติ (auth เท่านั้น) | TPIX-Coin `infrastructure/single-host/auto-validator-vote/` (+ `test/`) · อ่าน ThaiXTrade `GET /api/v1/validators/key-bindings` |
 | ตัวช่วยเซ็นฝั่งกุญแจ validator | TPIX-Coin `infrastructure/validator/validator_sign_binding.py` (+ เทสต์) |
 | แผงกุญแจ validator ในแอป | TPIX-Masternode `electron/validator-binding.js` |
 

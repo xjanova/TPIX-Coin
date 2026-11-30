@@ -1,0 +1,150 @@
+/**
+ * watcher.js — หนึ่งรอบของตัวโหวตอัตโนมัติ (I/O ทั้งหมดฉีดเข้ามา — เทสต์ได้ทั้งเส้นทาง)
+ *
+ * ลำดับในรอบ:
+ *   1. ข้ามรอบถ้า: มีไฟล์หยุด · มีงานบำรุงรักษาถือ /run/tpix-chain-maint.lock · ไม่มี validator ในเครื่องรัน ·
+ *      หัวเชนเก่ากว่า maxHeadAge (เชนไม่เดิน) · อ่านชุด IBFT / รายการผูกกุญแจ / candidates ไม่ได้
+ *   2. กระเป๋าทุกใบใน NodeRegistryV2 (operators[]) → lib.evaluateCandidate
+ *   3. ผ่านเกณฑ์ > maxBatch ตัวพร้อมกัน → ไม่เสนอเลย + alert
+ *   4. ข้าม: อยู่ใน `ibft candidates` ของทุกตัวแล้ว · เสนอไปแล้วในชั่วโมงนี้ · BLS ซ้ำกับตัวในชุด ·
+ *      (requirePeer) node ID ยังไม่เป็นเพียร์กับ validator หรือ bootnode ในเครื่องนี้
+ *   5. `ibft propose … --vote auth` บน validator ในเครื่องที่ยังไม่ได้เสนอ — ไม่มีทางสั่ง drop
+ *
+ * Developed by Xman Studio
+ */
+
+'use strict';
+
+const lib = require('./lib');
+
+/**
+ * @param {object} cfg   ดู auto-vote.js CFG
+ * @param {object} d     deps: run, chain{latestBlock,operatorCount,operatorAt,nodeInfo,kycApproved},
+ *                       fetchBindings, recoverAddress, now, log, alert, loadState, saveState, exists, maintenanceHeld
+ */
+function createWatcher(cfg, d) {
+    const edge = (container, argv) => d.run(cfg.docker, ['exec', container, 'polygon-edge', ...argv, '--grpc-address', cfg.grpc]);
+
+    async function tick() {
+        const log = d.log;
+        if (d.exists(cfg.pauseFile)) return log('notice', 'skip_tick', { reason: 'paused', pause_file: cfg.pauseFile });
+        if (await d.maintenanceHeld()) return log('notice', 'skip_tick', { reason: 'maintenance_lock_held' });
+
+        const ps = await d.run(cfg.docker, ['ps', '--filter', 'status=running', '--format', '{{.Names}}']);
+        if (!ps.ok) return log('err', 'skip_tick', { reason: 'docker_ps_failed', stderr: ps.stderr.trim().slice(0, 300) });
+        const containers = lib.localValidators(ps.stdout);
+        if (containers.length === 0) return log('warning', 'skip_tick', { reason: 'no_local_validator_running' });
+
+        // เชนต้องเดิน — เสียงเข้าบล็อกตอนผู้เสนอได้คิว เชนค้าง = โหวตไม่มีผลและเสี่ยงสับสน
+        const head = await d.chain.latestBlock();
+        const now = d.now();
+        if (!head || now - Number(head.timestamp) > cfg.maxHeadAge) {
+            return log('err', 'skip_tick', { reason: 'chain_not_progressing', head: head ? head.number : null, head_age: head ? now - Number(head.timestamp) : null });
+        }
+
+        let snapshot = null;
+        for (const c of containers) {
+            const r = await edge(c, ['ibft', 'snapshot', '--json']);
+            if (r.ok && (snapshot = lib.parseSnapshot(r.stdout))) break;
+        }
+        if (!snapshot) return log('err', 'skip_tick', { reason: 'ibft_snapshot_unreadable' });
+
+        let rows;
+        try { rows = await d.fetchBindings(); } catch (e) {
+            return log('err', 'skip_tick', { reason: 'bindings_unreadable', error: String(e.message || e) });
+        }
+        const { byWallet, conflicts } = lib.indexBindings(rows);
+        for (const w of conflicts) log('warning', 'decision', { staking_wallet: w, eligible: false, reason: 'binding_conflict' });
+
+        const count = Number(await d.chain.operatorCount());
+        const eligible = [];
+        for (let i = 0; i < count; i++) {
+            const wallet = String(await d.chain.operatorAt(i)).toLowerCase();
+            const info = await d.chain.nodeInfo(wallet);
+            const node = info ? { tier: Number(info.tier), status: Number(info.status) } : null;
+            // KYC ถามเฉพาะตัวที่ผ่านข้อ 1 — ไม่ต้องยิง RPC ให้ทุกกระเป๋า
+            const kycApproved = node && node.status === lib.STATUS_ACTIVE && node.tier === lib.TIER_VALIDATOR
+                ? (await d.chain.kycApproved(wallet)) === true : false;
+            const verdict = lib.evaluateCandidate({
+                stakingWallet: wallet,
+                node,
+                kycApproved,
+                binding: byWallet.get(wallet) || null,
+                validatorSet: snapshot.addresses,
+                recoverAddress: d.recoverAddress,
+            });
+            // ลง log เฉพาะชั้น Validator — โหนดชั้นอื่นไม่ต้องลงทุกนาที
+            if (node && node.tier === lib.TIER_VALIDATOR) {
+                log('info', 'decision', {
+                    staking_wallet: wallet,
+                    eligible: verdict.eligible,
+                    reason: verdict.reason,
+                    validator_address: verdict.binding ? verdict.binding.validator_address : undefined,
+                });
+            }
+            if (verdict.eligible) eligible.push({ wallet, ...verdict.binding, address: verdict.binding.validator_address });
+        }
+
+        const candidatesByContainer = new Map();
+        for (const c of containers) {
+            const r = await edge(c, ['ibft', 'candidates', '--json']);
+            if (!r.ok) return log('err', 'skip_tick', { reason: 'ibft_candidates_unreadable', container: c });
+            candidatesByContainer.set(c, lib.parseCandidates(r.stdout));
+        }
+
+        let state = lib.pruneState(d.loadState(), now);
+        const plan = lib.planProposals(eligible, { state, now, candidatesByContainer, cooldown: cfg.cooldown, maxBatch: cfg.maxBatch });
+        if (plan.alert) await d.alert(plan.alert, { eligible: eligible.map((e) => ({ staking_wallet: e.wallet, validator_address: e.address })) });
+        for (const s of plan.skipped) log('notice', 'skip_candidate', s);
+
+        const setSize = snapshot.addresses.size;
+        const proposed = [];
+        for (const p of plan.propose) {
+            if (!lib.ADDRESS_RE.test(p.address) || !lib.BLS_RE.test(p.bls_public_key)) continue; // lib ตรวจแล้ว — กันซ้ำก่อนส่งเข้า exec
+            if (snapshot.bls.has(p.bls_public_key)) {
+                log('warning', 'skip_candidate', { address: p.address, reason: 'bls_already_in_set' });
+                continue;
+            }
+            if (cfg.requirePeer) {
+                const hubs = [...containers, ...cfg.peerHubs];
+                let peered = false;
+                if (p.node_id) {
+                    for (const h of hubs) {
+                        const r = await edge(h, ['peers', 'list', '--json']);
+                        if (r.ok && lib.parsePeers(r.stdout).has(p.node_id)) { peered = true; break; }
+                    }
+                }
+                if (!peered) {
+                    log('notice', 'skip_candidate', { address: p.address, reason: p.node_id ? 'node_not_peered' : 'no_node_id', node_id: p.node_id, checked: hubs });
+                    continue;
+                }
+            }
+
+            log('notice', cfg.dryRun ? 'would_propose' : 'propose', {
+                staking_wallet: p.wallet, address: p.address, bls: p.bls_public_key, containers: p.containers,
+                set_size: setSize, votes_needed: Math.floor(setSize / 2) + 1, local_validators: containers.length,
+            });
+            if (cfg.dryRun) continue;
+
+            // vote เป็นค่าคงที่ "auth" — โค้ดนี้ไม่มีทางถอดใครออก
+            const argv = ['ibft', 'propose', '--addr', p.address, '--bls', p.bls_public_key, '--vote', 'auth'];
+            let ok = 0;
+            for (const c of p.containers) {
+                const r = await edge(c, argv);
+                if (r.ok) ok++;
+                log(r.ok ? 'notice' : 'err', 'propose_result', { container: c, address: p.address, ok: r.ok, stderr: r.ok ? undefined : r.stderr.trim().slice(0, 300) });
+            }
+            // บันทึกแม้สำเร็จบางส่วน/ล้มเหลว — ไม่ยิงซ้ำภายในชั่วโมง
+            state = lib.recordProposal(state, p.address, now);
+            d.saveState(state);
+            proposed.push({ address: p.address, ok });
+            if (ok === 0) await d.alert('auth proposal failed on every local validator', { address: p.address });
+        }
+        if (!cfg.dryRun) d.saveState(state);
+        return { eligible: eligible.length, proposed };
+    }
+
+    return { tick };
+}
+
+module.exports = { createWatcher };
