@@ -75,7 +75,20 @@ contract RewardToken is ERC20, Ownable, Pausable {
     uint256 public totalDividends;
 
     /// @notice Magnitude for precision
-    uint256 private constant MAGNITUDE = 2**128;
+    /// @dev 1e36 (ไม่ใช่ 2**128) และซัพพลายไม่เกิน MAX_SUPPLY — dividendPerShare โตอย่างเดียว
+    ///      ถ้าตัวคูณใหญ่เกิน dividendPerShare × ยอดโอน จะชนเพดาน int256 แล้วทุกการโอน revert ถาวร
+    ///      ที่ 1e36 + ซัพพลาย ≤ 1e33 ต้องโอนทั้งซัพพลายราว 2×10^8 รอบก่อนจะถึงเพดาน
+    uint256 private constant MAGNITUDE = 1e36;
+
+    /// @notice ซัพพลายสูงสุด (หน่วยเล็กสุด) — 1e33 = 10^15 เหรียญที่ 18 ทศนิยม
+    uint256 public constant MAX_SUPPLY = 1e33;
+
+    /// @notice ไม่ปล่อยให้ผู้มีสิทธิ์รับปันผลเหลือน้อยกว่า 1/1000 ของซัพพลาย
+    ///         (กองปันผลกินซัพพลายเกือบหมด) — ส่วนแบ่งต่อเหรียญจะพุ่งจนเลขล้น จึงพักไว้แจกรอบหน้า
+    uint256 private constant MIN_ELIGIBLE_DIVISOR = 1000;
+
+    /// @notice ค่าธรรมเนียมที่ยังแจกไม่ได้ (ไม่มีผู้มีสิทธิ์ตอนนั้น) ทบไปแจกรอบถัดไป
+    uint256 public undistributedDividends;
 
     /// @notice Dividend per share (scaled by MAGNITUDE)
     uint256 public dividendPerShare;
@@ -136,6 +149,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
         require(vestingDuration_ == 0 || vestingDuration_ >= vestingCliff_, "RT: duration < cliff");
 
         require(decimals_ <= 18, "RT: decimals > 18");
+        require(totalSupply_ <= MAX_SUPPLY, "RT: supply too large");
         _decimals = decimals_;
         isMintable = mintable_;
         isBurnable = burnable_;
@@ -178,6 +192,10 @@ contract RewardToken is ERC20, Ownable, Pausable {
 
         // Pausable
         if (isPausable) _requireNotPaused();
+
+        // โหมดปันผล: เหรียญที่ส่งเข้าสัญญาตรง ๆ จะไม่มีเจ้าของและไม่ถูกแจก — ปฏิเสธไว้ก่อน
+        // (ค่าธรรมเนียมและการเคลมใช้ super._update ไม่ผ่านจุดนี้)
+        if (rewardType >= 1) require(to != address(this), "RT: send to pool");
 
         // Blacklist
         if (isBlacklistEnabled) {
@@ -250,11 +268,16 @@ contract RewardToken is ERC20, Ownable, Pausable {
     }
 
     function _distributeDividends(uint256 amount) internal {
+        uint256 pending = undistributedDividends + amount;
         uint256 eligible = _eligibleSupply();
-        // ไม่มีผู้ถือที่มีสิทธิ์ — เหรียญค้างในสัญญา ไม่นับเป็นปันผล
-        if (eligible == 0) return;
-        dividendPerShare += (amount * MAGNITUDE) / eligible;
-        totalDividends += amount;
+        // ไม่มีผู้มีสิทธิ์ หรือเหลือน้อยผิดปกติ — พักไว้ ทบไปแจกรอบหน้า (ไม่ค้างในสัญญาถาวร)
+        if (eligible == 0 || eligible * MIN_ELIGIBLE_DIVISOR < totalSupply()) {
+            undistributedDividends = pending;
+            return;
+        }
+        undistributedDividends = 0;
+        dividendPerShare += (pending * MAGNITUDE) / eligible;
+        totalDividends += pending;
     }
 
     /// @dev เรียกหลังยอดเปลี่ยนทุกครั้ง (โอน, mint, burn, ค่าธรรมเนียมเข้ากอง, เคลม)
@@ -386,6 +409,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
 
     function mint(address to, uint256 amount) external onlyOwner {
         require(isMintable, "RT: minting disabled");
+        require(totalSupply() + amount <= MAX_SUPPLY, "RT: supply too large");
         _mint(to, amount);
     }
 
@@ -411,6 +435,8 @@ contract RewardToken is ERC20, Ownable, Pausable {
     function setBlacklist(address account, bool status) external onlyOwner {
         require(isBlacklistEnabled, "RT: blacklist disabled");
         require(account != owner(), "RT: cannot blacklist owner");
+        // blacklist ตัวสัญญา = ทุกการเคลมปันผล revert ผู้ถือทั้งหมดถูกแช่แข็งส่วนแบ่ง
+        require(account != address(this), "RT: cannot blacklist pool");
         blacklisted[account] = status;
         emit Blacklisted(account, status);
     }
