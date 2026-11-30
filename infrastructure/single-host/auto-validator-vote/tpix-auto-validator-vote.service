@@ -1,0 +1,59 @@
+# /etc/systemd/system/tpix-auto-validator-vote.service
+# โหวต auth อัตโนมัติให้โหนดที่ผ่านการอนุมัติบนเชนครบ — ดู README.md ในโฟลเดอร์เดียวกัน
+# log: journalctl -u tpix-auto-validator-vote -f   (ระดับ alert: journalctl -u tpix-auto-validator-vote -p alert)
+# หยุดชั่วคราว: sudo touch /var/lib/tpix-auto-validator-vote/PAUSE   ปิดถาวร: sudo systemctl disable --now tpix-auto-validator-vote
+#
+# สองคอนเทนเนอร์บนเครือข่ายส่วนตัว tpix-autovote (ไม่เปิดพอร์ตบนเครื่อง):
+#   tpix-autovote-dockerproxy  HAProxy เห็น docker.sock — ปล่อยแค่ ps + exec เข้า tpix-validator-[1-9]/tpix-bootnode
+#                              (docker-socket-proxy.cfg) · ผู้ใช้ haproxy + กลุ่มของ docker.sock · fs อ่านอย่างเดียว
+#   tpix-auto-validator-vote   ตัวโหวต — ไม่เห็น docker.sock · uid 1000 · fs อ่านอย่างเดียว · cap-drop ALL
+#                              ต่อเครือข่ายของเชน (${TPIX_CHAIN_NETWORK}) เพิ่มเพื่ออ่าน RPC http://tpix-validator-1:8545
+[Unit]
+Description=TPIX auto validator vote (IBFT auth for fully approved nodes)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/tpix-auto-validator-vote.env
+ExecStartPre=-/usr/bin/docker rm -f tpix-auto-validator-vote tpix-autovote-dockerproxy
+ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect tpix-autovote >/dev/null 2>&1 || /usr/bin/docker network create --driver bridge tpix-autovote'
+# proxy: haproxy:3.0-alpine ตรึงด้วย digest (อัปเดต = เปลี่ยน digest ที่นี่โดยตั้งใจ)
+ExecStartPre=/bin/sh -c 'exec /usr/bin/docker run -d --name tpix-autovote-dockerproxy \
+  --network tpix-autovote \
+  --group-add "$$(stat -c %%g /var/run/docker.sock)" \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=4m \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --memory 64m --cpus 0.25 --pids-limit 64 \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v /etc/tpix-auto-validator-vote-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro \
+  haproxy:3.0-alpine@sha256:7430e63d3052198b18a40665b59a5826bc428e8bceb0c561d82258149ef855ee'
+# ไฟล์คิวบำรุงรักษาต้องมีอยู่ก่อน bind (ถ้าไม่มี docker จะสร้างเป็นโฟลเดอร์แทน) — flock ของ watchdog/backup ใช้ไฟล์เดิมได้ตามปกติ
+# เห็นแค่ไฟล์นี้ไฟล์เดียว ไม่ใช่ /run ทั้งก้อน (ใน /run มี docker.sock และไฟล์ runtime อื่นของเครื่อง)
+# ห้าม rm ไฟล์นี้ระหว่างที่บริการรัน: bind ผูกกับ inode เดิม ไฟล์ใหม่ที่สร้างทับจะไม่ถูกเห็น (restart บริการแก้ได้)
+ExecStartPre=/bin/sh -c 'test -f /run/tpix-chain-maint.lock || { umask 022 && : >> /run/tpix-chain-maint.lock; }'
+# ตัวโหวต: สร้างไว้ก่อน → ต่อเครือข่ายเชน → start -a (log เข้า journald ผ่าน stdout)
+ExecStartPre=/usr/bin/docker create --name tpix-auto-validator-vote \
+  --network tpix-autovote \
+  --env-file /etc/tpix-auto-validator-vote.env \
+  -e DOCKER_HOST=tcp://tpix-autovote-dockerproxy:2375 \
+  --user 1000:1000 \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -v /var/lib/tpix-auto-validator-vote:/state \
+  -v /run/tpix-chain-maint.lock:/hostrun/tpix-chain-maint.lock:ro \
+  --memory 256m --cpus 0.5 --pids-limit 128 \
+  tpix-auto-validator-vote:local
+ExecStartPre=/usr/bin/docker network connect ${TPIX_CHAIN_NETWORK} tpix-auto-validator-vote
+ExecStart=/usr/bin/docker start -a tpix-auto-validator-vote
+ExecStop=/usr/bin/docker stop -t 20 tpix-auto-validator-vote
+ExecStopPost=-/usr/bin/docker rm -f tpix-auto-validator-vote tpix-autovote-dockerproxy
+Restart=always
+RestartSec=30
+# บรรทัดขึ้นต้น <N> = ระดับ syslog
+SyslogIdentifier=tpix-auto-validator-vote
+SyslogLevelPrefix=yes
+
+[Install]
+WantedBy=multi-user.target

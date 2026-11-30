@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
+import "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /**
  * @title RewardToken — ERC-20 with Reflection/Dividend + Vesting
@@ -74,7 +75,20 @@ contract RewardToken is ERC20, Ownable, Pausable {
     uint256 public totalDividends;
 
     /// @notice Magnitude for precision
-    uint256 private constant MAGNITUDE = 2**128;
+    /// @dev 1e36 (ไม่ใช่ 2**128) และซัพพลายไม่เกิน MAX_SUPPLY — dividendPerShare โตอย่างเดียว
+    ///      ถ้าตัวคูณใหญ่เกิน dividendPerShare × ยอดโอน จะชนเพดาน int256 แล้วทุกการโอน revert ถาวร
+    ///      ที่ 1e36 + ซัพพลาย ≤ 1e33 ต้องโอนทั้งซัพพลายราว 2×10^8 รอบก่อนจะถึงเพดาน
+    uint256 private constant MAGNITUDE = 1e36;
+
+    /// @notice ซัพพลายสูงสุด (หน่วยเล็กสุด) ของโหมดปันผล (type 1/2) — 1e33 = 10^15 เหรียญที่ 18 ทศนิยม
+    uint256 public constant MAX_SUPPLY = 1e33;
+
+    /// @notice ไม่ปล่อยให้ผู้มีสิทธิ์รับปันผลเหลือน้อยกว่า 1/1000 ของซัพพลาย
+    ///         (กองปันผลกินซัพพลายเกือบหมด) — ส่วนแบ่งต่อเหรียญจะพุ่งจนเลขล้น จึงพักไว้แจกรอบหน้า
+    uint256 private constant MIN_ELIGIBLE_DIVISOR = 1000;
+
+    /// @notice ค่าธรรมเนียมที่ยังแจกไม่ได้ (ไม่มีผู้มีสิทธิ์ตอนนั้น) ทบไปแจกรอบถัดไป
+    uint256 public undistributedDividends;
 
     /// @notice Dividend per share (scaled by MAGNITUDE)
     uint256 public dividendPerShare;
@@ -135,6 +149,8 @@ contract RewardToken is ERC20, Ownable, Pausable {
         require(vestingDuration_ == 0 || vestingDuration_ >= vestingCliff_, "RT: duration < cliff");
 
         require(decimals_ <= 18, "RT: decimals > 18");
+        // เพดานนี้กันบัญชีปันผลล้นเท่านั้น — reflection (type 0) ไม่มีบัญชีปันผล จึงไม่จำกัด
+        require(rewardType_ == 0 || totalSupply_ <= MAX_SUPPLY, "RT: supply too large");
         _decimals = decimals_;
         isMintable = mintable_;
         isBurnable = burnable_;
@@ -171,15 +187,16 @@ contract RewardToken is ERC20, Ownable, Pausable {
         // Mint/burn: skip all checks
         if (from == address(0) || to == address(0)) {
             super._update(from, to, value);
-            // Update dividend tracking for dividend/staking
-            if (rewardType >= 1) {
-                _updateDividendTracking(from, to);
-            }
+            _correctDividends(from, to, value);
             return;
         }
 
         // Pausable
         if (isPausable) _requireNotPaused();
+
+        // โหมดปันผล: เหรียญที่ส่งเข้าสัญญาตรง ๆ จะไม่มีเจ้าของและไม่ถูกแจก — ปฏิเสธไว้ก่อน
+        // (ค่าธรรมเนียมเข้ากองใช้ super._update ตรง ไม่ผ่านจุดนี้ · การเคลมผ่านจุดนี้แต่ to = ผู้เคลม)
+        if (rewardType >= 1) require(to != address(this), "RT: send to pool");
 
         // Blacklist
         if (isBlacklistEnabled) {
@@ -202,26 +219,24 @@ contract RewardToken is ERC20, Ownable, Pausable {
             feeAmount = (value * rewardRateBps) / 10000;
         }
 
+        // ส่งยอดหลักก่อน แล้วค่อยแจกค่าธรรมเนียม — เหรียญที่ผู้ส่งกำลังส่งออกไป
+        // จึงไม่ได้ส่วนแบ่งจากค่าธรรมเนียมของการโอนครั้งนี้เอง
+        super._update(from, to, value - feeAmount);
+        _correctDividends(from, to, value - feeAmount);
+
         if (feeAmount > 0) {
             if (rewardType == 0) {
                 // Reflection = เผาค่าธรรมเนียมทิ้ง ซัพพลายลด
                 // สัดส่วนของผู้ถือทุกคนจึงเพิ่มขึ้นตามส่วนโดยไม่ต้องมีบัญชีคู่ขนาน
                 _tFeeTotal += feeAmount;
                 super._update(from, address(0), feeAmount);
-                emit RewardDistributed(feeAmount);
             } else {
-                // Dividend/Staking: send to contract as reward pool
+                // Dividend/Staking: ค่าธรรมเนียมเข้ากองในสัญญา แล้วแจกให้ผู้ถือที่ถืออยู่ตอนนี้
                 super._update(from, address(this), feeAmount);
+                _correctDividends(from, address(this), feeAmount);
                 _distributeDividends(feeAmount);
-                emit RewardDistributed(feeAmount);
             }
-        }
-
-        super._update(from, to, value - feeAmount);
-
-        // Update dividend tracking
-        if (rewardType >= 1) {
-            _updateDividendTracking(from, to);
+            emit RewardDistributed(feeAmount);
         }
     }
 
@@ -238,14 +253,56 @@ contract RewardToken is ERC20, Ownable, Pausable {
     //  DIVIDEND
     // ═══════════════════════════════════════════
 
-    function _distributeDividends(uint256 amount) internal {
-        if (totalSupply() == 0) return;
-        dividendPerShare += (amount * MAGNITUDE) / totalSupply();
-        totalDividends += amount;
+    //
+    // 🐞 บั๊กเดิม (แก้ 2026-11-30): _updateDividendTracking ว่างเปล่า และไม่เคยเขียน
+    // dividendCorrection เลย ส่วนแบ่งจึงคิดจาก "ยอดที่ถืออยู่ตอนนี้ × dividendPerShare ทั้งประวัติ"
+    // คนที่ซื้อทีหลังเคลมปันผลย้อนหลังได้ทั้งก้อน และย้ายเหรียญไปกระเป๋าใหม่แล้วเคลมซ้ำได้เรื่อย ๆ
+    // (เชน gas ฟรี ทำซ้ำได้ไม่จำกัด) จนกองปันผลหมด
+    //
+    // แก้ด้วยวิธีมาตรฐาน (magnified dividend + correction): ทุกครั้งที่ยอดของกระเป๋าเปลี่ยน
+    // บันทึกค่าชดเชย = dividendPerShare × ยอดที่เปลี่ยน กระเป๋าจึงได้ปันผลเฉพาะช่วงที่ถือจริง
+    // ตัวสัญญาเอง (กองปันผล) ไม่นับเป็นผู้ถือ และไม่อยู่ในตัวหาร
+    //
+    // ⚠ แก้ในซอร์สเท่านั้น — RewardTokenCreator ที่ deploy แล้ว (0x08D4…4938, ผูกกับ factory 0x4daE…518C
+    // แบบ immutable) ยังสร้างโค้ดรุ่นเก่า ต้อง deploy creator + factory ใหม่ก่อน: docs/REWARD-TOKEN-ONCHAIN.md
+
+    /// @dev ซัพพลายที่มีสิทธิ์รับปันผล = ทั้งหมด ลบเหรียญที่อยู่ในกองของสัญญาเอง
+    function _eligibleSupply() internal view returns (uint256) {
+        return totalSupply() - super.balanceOf(address(this));
     }
 
-    function _updateDividendTracking(address from, address to) internal {
-        // Simple tracking update — ไม่ต้อง adjust เพราะใช้ running average
+    function _distributeDividends(uint256 amount) internal {
+        uint256 pending = undistributedDividends + amount;
+        uint256 eligible = _eligibleSupply();
+        // ไม่มีผู้มีสิทธิ์ หรือเหลือน้อยผิดปกติ — พักไว้ ทบไปแจกรอบหน้า (ไม่ค้างในสัญญาถาวร)
+        if (eligible == 0 || eligible * MIN_ELIGIBLE_DIVISOR < totalSupply()) {
+            undistributedDividends = pending;
+            return;
+        }
+        undistributedDividends = 0;
+        dividendPerShare += (pending * MAGNITUDE) / eligible;
+        totalDividends += pending;
+    }
+
+    /// @dev เรียกหลังยอดเปลี่ยนทุกครั้ง (โอน, mint, burn, ค่าธรรมเนียมเข้ากอง, เคลม)
+    function _correctDividends(address from, address to, uint256 value) private {
+        if (rewardType == 0 || value == 0 || dividendPerShare == 0) return;
+        int256 magnified = SafeCast.toInt256(dividendPerShare * value);
+        if (from != address(0) && from != address(this)) {
+            dividendCorrection[from] += magnified;
+        }
+        if (to != address(0) && to != address(this)) {
+            dividendCorrection[to] -= magnified;
+        }
+    }
+
+    /// @notice ปันผลสะสมทั้งหมดของกระเป๋า (รวมที่เคลมไปแล้ว)
+    function accumulativeDividendOf(address account) public view returns (uint256) {
+        if (account == address(this)) return 0;
+        int256 magnified = SafeCast.toInt256(dividendPerShare * super.balanceOf(account))
+            + dividendCorrection[account];
+        // ตามคณิตศาสตร์ไม่ติดลบ — กันไว้เผื่อปัดเศษ
+        return magnified > 0 ? uint256(magnified) / MAGNITUDE : 0;
     }
 
     /// @notice Claim accumulated dividends
@@ -265,15 +322,10 @@ contract RewardToken is ERC20, Ownable, Pausable {
     }
 
     function _withdrawableDividendOf(address account) internal view returns (uint256) {
-        if (balanceOf(account) == 0) return 0;
-        uint256 accumulated = (balanceOf(account) * dividendPerShare) / MAGNITUDE;
-        uint256 correction = uint256(
-            dividendCorrection[account] >= 0
-                ? uint256(dividendCorrection[account])
-                : 0
-        );
-        uint256 total = accumulated + correction;
-        return total > withdrawnDividends[account] ? total - withdrawnDividends[account] : 0;
+        // คนที่ขายหมดแล้วยังมีสิทธิ์เคลมปันผลของช่วงที่เคยถือ จึงไม่ตัดทิ้งเมื่อยอดเป็นศูนย์
+        uint256 total = accumulativeDividendOf(account);
+        uint256 withdrawn = withdrawnDividends[account];
+        return total > withdrawn ? total - withdrawn : 0;
     }
 
     /// @notice View claimable dividends
@@ -361,6 +413,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
 
     function mint(address to, uint256 amount) external onlyOwner {
         require(isMintable, "RT: minting disabled");
+        require(rewardType == 0 || totalSupply() + amount <= MAX_SUPPLY, "RT: supply too large");
         _mint(to, amount);
     }
 
@@ -386,6 +439,8 @@ contract RewardToken is ERC20, Ownable, Pausable {
     function setBlacklist(address account, bool status) external onlyOwner {
         require(isBlacklistEnabled, "RT: blacklist disabled");
         require(account != owner(), "RT: cannot blacklist owner");
+        // blacklist ตัวสัญญา = ทุกการเคลมปันผล revert ผู้ถือทั้งหมดถูกแช่แข็งส่วนแบ่ง
+        require(account != address(this), "RT: cannot blacklist pool");
         blacklisted[account] = status;
         emit Blacklisted(account, status);
     }
