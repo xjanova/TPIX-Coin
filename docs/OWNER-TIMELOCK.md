@@ -72,3 +72,14 @@ Adding a guardian also takes 48 h — add them before you need them.
 ## 5. Handover / re-check
 
 `contracts/scripts/handover-to-timelock.js` (modes `plan` · `deploy` · `transfer` · `accept` · `finalize` · `verify`). Run `HANDOVER_MODE=verify` any time to re-check the owners, the 48 h delay, and the roles.
+
+`transfer` ต้องตั้งเพิ่ม / extra env for `transfer`:
+```powershell
+$env:HANDOVER_MODE    = "transfer"
+$env:CONFIRM_ONE_STEP = "ValidatorKYC"   # one-step Ownable — transferOwnership is final at once, no accept step
+npx hardhat run scripts/handover-to-timelock.js --network tpix
+```
+- Without `CONFIRM_ONE_STEP=ValidatorKYC`, `transfer` stops before sending anything.
+- `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`.
+- The timelock's runtime code must hash to the compiled `TPIXOwnerTimelock` (immutables masked). A look-alike with the same roles is refused, even with the override.
+- If a `pendingOwner()` read fails with a network/RPC error, the run stops with "RPC/network problem". It is never taken to mean the contract is one-step.

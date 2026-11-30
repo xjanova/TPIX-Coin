@@ -50,6 +50,8 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
             ownerEoa: eoa.address,
             backupCanceller: backup.address,
             timelock: null,
+            allowTimelockOverride: false,
+            confirmOneStep: ["ValidatorKYC"],
             guardians: [eoa.address],
             includeFactories: false,
             targets,
@@ -279,7 +281,7 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
         await expect(handover.run(fin)).to.be.rejectedWith(/TPIXTokenFactoryV2/);
 
         // that key runs transfer itself (INCLUDE_FACTORIES=1 + its own DEPLOYER_KEY)
-        const own = await makeCtx("transfer", { signer: other });
+        const own = await makeCtx("transfer", { signer: other, confirmOneStep: ["ValidatorKYC", "TPIXTokenFactoryV2"] });
         own.config.targets = ctx.config.targets;
         expect((await handover.run(own)).TPIXTokenFactoryV2).to.equal("sent");
         expect(await handover.run(fin)).to.deep.equal([]);
@@ -288,5 +290,104 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
     it("deploy refuses a signer that is not the owner EOA and a backup equal to the EOA", async function () {
         await expect(handover.run(await makeCtx("deploy", { signer: attacker }))).to.be.rejectedWith(/must be signed by/);
         await expect(handover.run(await makeCtx("deploy", { backupCanceller: eoa.address }))).to.be.rejectedWith(/different wallet/);
+    });
+
+    describe("review items 11 + 12", function () {
+        /** ctx whose provider throws a network error on every pendingOwner() eth_call */
+        async function flakyCtx(mode, errCode = "TIMEOUT") {
+            const ctx = await makeCtx(mode);
+            const real = ethers.provider;
+            const sel = ethers.id("pendingOwner()").slice(0, 10);
+            const flaky = new Proxy(real, {
+                get(t, p) {
+                    if (p === "call") {
+                        return async (tx) => {
+                            if (String(tx.data || "").startsWith(sel)) {
+                                throw Object.assign(new Error("request timeout"), { code: errCode });
+                            }
+                            return t.call(tx);
+                        };
+                    }
+                    const v = Reflect.get(t, p, t);
+                    return typeof v === "function" ? v.bind(t) : v;
+                },
+            });
+            ctx.ethers = Object.create(ethers);
+            Object.defineProperty(ctx.ethers, "provider", { value: flaky });
+            return ctx;
+        }
+
+        it("a transient RPC error on pendingOwner() does not mark a contract one-step — the run stops", async function () {
+            await runModes("deploy", "transfer");
+            const pendingBefore = await minter.pendingOwner();
+            for (const code of ["TIMEOUT", "NETWORK_ERROR", "SERVER_ERROR"]) {
+                await expect(handover.run(await flakyCtx("accept", code))).to.be.rejectedWith(/could not read USDT_TPIX\.pendingOwner\(\).*RPC\/network problem/);
+                await expect(handover.run(await flakyCtx("plan", code))).to.be.rejectedWith(/pendingOwner/);
+            }
+            expect(await minter.pendingOwner()).to.equal(pendingBefore); // nothing was skipped as "done"
+
+            // a real missing function is still "no pendingOwner" (ValidatorKYC is one-step)
+            const status = await handover.run(await makeCtx("plan"));
+            expect(status.targets.find((t) => t.name === "ValidatorKYC").kind).to.equal("ownable");
+            expect(handover.isMissingFunction({ code: "CALL_EXCEPTION", data: "0x" })).to.equal(true);
+            expect(handover.isMissingFunction({ code: "CALL_EXCEPTION", data: "0x08c379a0" })).to.equal(false);
+            expect(handover.isMissingFunction({ code: "BAD_DATA", value: "0x" })).to.equal(true);
+            expect(handover.isMissingFunction({ code: "TIMEOUT" })).to.equal(false);
+            expect(handover.isMissingFunction(new Error("execution reverted"))).to.equal(false); // no data field
+            // Polygon Edge's own revert answer (live TPIX Chain) vs a JSON-RPC failure that is not a revert
+            expect(handover.isMissingFunction(Object.assign(new Error("execution was reverted"), { code: -32600 }))).to.equal(true);
+            expect(handover.isMissingFunction(Object.assign(new Error("execution was reverted"), { code: -32600, data: "0x08c379a0" }))).to.equal(false);
+            expect(handover.isMissingFunction(Object.assign(new Error("rate limited"), { code: -32005 }))).to.equal(false);
+        });
+
+        it("transfer refuses a TIMELOCK that is not the recorded one (unless TIMELOCK_OVERRIDE)", async function () {
+            await runModes("deploy");
+            // a second, genuine TPIXOwnerTimelock with the right roles — still not the recorded one
+            const rogue = await (await ethers.getContractFactory("TPIXOwnerTimelock")).deploy(0, [eoa.address], [eoa.address], ethers.ZeroAddress);
+            const rogueAddr = await rogue.getAddress();
+            const before = await ethers.provider.getBlockNumber();
+            await expect(handover.run(await makeCtx("transfer", { timelock: rogueAddr }))).to.be.rejectedWith(/not the recorded timelock/);
+            expect(await ethers.provider.getBlockNumber()).to.equal(before);
+            expect(await kyc.owner()).to.equal(eoa.address);
+
+            // no record at all + TIMELOCK set → refused too
+            fs.rmSync(path.join(recordDir, "timelock-4289.json"));
+            await expect(handover.run(await makeCtx("transfer", { timelock: rogueAddr }))).to.be.rejectedWith(/no timelock record/);
+
+            // explicit override: accepted (code + roles still checked)
+            const res = await handover.run(await makeCtx("transfer", { timelock: rogueAddr, allowTimelockOverride: true }));
+            expect(res.ValidatorKYC).to.equal("sent");
+            expect(await kyc.owner()).to.equal(rogueAddr);
+        });
+
+        it("transfer refuses a timelock whose code is not the compiled TPIXOwnerTimelock", async function () {
+            // a plain OZ TimelockController: same ABI, same roles, different code → recorded as if deployed by us
+            const fake = await (await ethers.getContractFactory("@openzeppelin/contracts/governance/TimelockController.sol:TimelockController"))
+                .deploy(0, [eoa.address], [eoa.address], ethers.ZeroAddress);
+            const fakeAddr = await fake.getAddress();
+            fs.writeFileSync(path.join(recordDir, "timelock-4289.json"), JSON.stringify({ address: fakeAddr }));
+
+            const before = await ethers.provider.getBlockNumber();
+            await expect(handover.run(await makeCtx("transfer"))).to.be.rejectedWith(/code hash .* is not the compiled TPIXOwnerTimelock/);
+            await expect(handover.run(await makeCtx("transfer", { timelock: fakeAddr, allowTimelockOverride: true }))).to.be.rejectedWith(/code hash/);
+            expect(await ethers.provider.getBlockNumber()).to.equal(before);
+            expect(await kyc.owner()).to.equal(eoa.address);
+        });
+
+        it("transfer refuses the one-step ValidatorKYC without CONFIRM_ONE_STEP — before any transaction", async function () {
+            await runModes("deploy");
+            const before = await ethers.provider.getBlockNumber();
+            await expect(handover.run(await makeCtx("transfer", { confirmOneStep: [] }))).to.be.rejectedWith(/ValidatorKYC: one-step .*CONFIRM_ONE_STEP=ValidatorKYC/);
+            await expect(handover.run(await makeCtx("transfer", { confirmOneStep: ["validatorkyc"] }))).to.be.rejectedWith(/CONFIRM_ONE_STEP/);
+            expect(await ethers.provider.getBlockNumber()).to.equal(before); // not even the guardian / two-step transfers
+            expect(await kyc.owner()).to.equal(eoa.address);
+            expect(await minter.pendingOwner()).to.equal(ethers.ZeroAddress);
+
+            // configFromEnv parses the env
+            const registryPath = path.join(__dirname, "..", "deployed-contracts.json");
+            const cfg = handover.configFromEnv({ ethers, env: { CONFIRM_ONE_STEP: "ValidatorKYC", TIMELOCK_OVERRIDE: "1" }, registryPath, recordDir });
+            expect(cfg.confirmOneStep).to.deep.equal(["ValidatorKYC"]);
+            expect(cfg.allowTimelockOverride).to.equal(true);
+        });
     });
 });

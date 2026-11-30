@@ -85,6 +85,9 @@ function loadRegistry(registryPath) {
  *   MIN_DELAY          seconds, default 172800
  *   BACKUP_CANCELLER   required for every mode except plan
  *   TIMELOCK           optional — reuse this timelock (else the record in deployments/)
+ *   TIMELOCK_OVERRIDE  1 = let `transfer` use a TIMELOCK that differs from the record (code hash is still checked)
+ *   CONFIRM_ONE_STEP   comma list of one-step Ownable targets `transfer` may hand over (e.g. ValidatorKYC) —
+ *                      transferOwnership on those is final at once, there is no accept step to catch a mistake
  *   OWNER_EOA          optional — default: `owner` of NodeRegistryV2 in the registry
  *   GUARDIANS          comma list kept/added as guardian on the bridge contracts before transfer
  *                      (default: OWNER_EOA; "none" = do not touch guardians)
@@ -109,6 +112,11 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
     if (!backupCanceller && mode !== "plan") throw new Error("BACKUP_CANCELLER is required (address of the backup wallet that may cancel)");
 
     const timelock = env.TIMELOCK ? parseAddress(ethers, env.TIMELOCK, "TIMELOCK") : null;
+    const allowTimelockOverride = /^(1|true|yes)$/i.test((env.TIMELOCK_OVERRIDE || "").trim());
+    const confirmOneStep = (env.CONFIRM_ONE_STEP || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
 
     let guardians = [ownerEoa];
     const rawG = (env.GUARDIANS || "").trim();
@@ -136,6 +144,8 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
         ownerEoa,
         backupCanceller,
         timelock,
+        allowTimelockOverride,
+        confirmOneStep,
         guardians,
         includeFactories,
         targets,
@@ -151,11 +161,40 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
 const ZERO = "0x0000000000000000000000000000000000000000";
 const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-async function tryCall(fn) {
+/**
+ * true only when the error proves the contract has no such view function:
+ *   CALL_EXCEPTION with no revert data  — the call reverted (no matching selector, no fallback)
+ *   BAD_DATA with value "0x"            — the call "succeeded" with an empty return (fallback / no code)
+ * Anything else (timeout, NETWORK_ERROR, SERVER_ERROR, a revert WITH data …) is not proof.
+ */
+function isMissingFunction(e) {
+    if (!e) return false;
+    if (e.code === "CALL_EXCEPTION") return e.data == null || e.data === "0x";
+    if (e.code === "BAD_DATA") return e.value === "0x" || e.value == null;
+    // Hardhat's in-process network throws a SolidityError (no ethers code) for the same empty revert
+    // with data "0x"; a plain Error without that data field is NOT accepted
+    if (e.code == null && e.data === "0x" && /revert/i.test(String(e.message || ""))) return true;
+    // Polygon Edge (TPIX Chain, seen 2026-11-30) answers an eth_call revert with JSON-RPC error
+    // -32600 "execution was reverted" and no data; hardhat-ethers passes it through as a ProviderError
+    // with that numeric code. A numeric code means the node itself answered — not a transport failure.
+    if (typeof e.code === "number" && /revert/i.test(String(e.message || "")) && (e.data == null || e.data === "0x")) return true;
+    return false;
+}
+
+/**
+ * Call an optional view function. Returns undefined when the contract does not have it; rethrows
+ * every other error so a flaky RPC cannot make a two-step (Ownable2Step) contract look one-step —
+ * `accept` would then skip it and leave the handover half-done.
+ */
+async function tryCall(fn, label) {
     try {
         return await fn();
-    } catch {
-        return undefined;
+    } catch (e) {
+        if (isMissingFunction(e)) return undefined;
+        throw new Error(
+            `could not read ${label || "a view function"} (${e.code || "error"}: ${e.shortMessage || e.message}) — ` +
+                "RPC/network problem, not treating it as missing; fix the connection and re-run"
+        );
     }
 }
 
@@ -213,7 +252,7 @@ async function readTarget(ctx, t) {
     }
     const c = new ethers.Contract(t.address, OWNABLE_ABI, ethers.provider);
     out.controller = await c.owner();
-    const pending = await tryCall(() => c.pendingOwner());
+    const pending = await tryCall(() => c.pendingOwner(), `${t.name}.pendingOwner()`);
     out.twoStep = pending !== undefined;
     out.pendingOwner = pending === undefined ? null : pending;
     out.kind = out.twoStep ? "ownable2step" : "ownable";
@@ -295,6 +334,74 @@ async function requireTimelock(ctx) {
     return { tl, addr, r };
 }
 
+/** Zero the byte ranges solc fills in at deploy time (immutables) — hex string without 0x. */
+function maskImmutables(hex, immutableReferences) {
+    const bytes = Buffer.from(hex.replace(/^0x/, ""), "hex");
+    for (const refs of Object.values(immutableReferences || {})) {
+        for (const { start, length } of refs) bytes.fill(0, start, start + length);
+    }
+    return bytes;
+}
+
+/**
+ * Prove `addr` is a TPIXOwnerTimelock built from this repo's source, before anything is handed to it.
+ *
+ * Method: compare the live runtime code with the compiled artifact's `deployedBytecode`.
+ *  - Runtime code does not contain constructor arguments (minDelay / proposers / executors / admin
+ *    only go to storage), so a correct deploy with any args has the same runtime code.
+ *  - Immutables WOULD be patched into the runtime code at deploy time. OZ 5 TimelockController has
+ *    none today, but we still read `immutableReferences` from the build info and zero those byte
+ *    ranges in BOTH codes before hashing, so the check stays sound if a future OZ adds one.
+ *  - The trailing CBOR metadata (source hash + compiler) is part of the comparison on purpose: a
+ *    look-alike contract with the same ABI and roles (e.g. a plain TimelockController or a fork
+ *    with a backdoor) has a different hash and is refused.
+ * Roles are checked separately by requireTimelock (code proves WHAT it is, roles prove WHO runs it).
+ * If the compiler settings change after the live deploy the hashes differ too — rebuild with the
+ * settings used for the deploy rather than bypassing this.
+ */
+async function requireTimelockCode(ctx, addr) {
+    const artifacts = ctx.artifacts || require("hardhat").artifacts;
+    const art = await artifacts.readArtifact("TPIXOwnerTimelock");
+    const fqn = `${art.sourceName}:${art.contractName}`;
+    const info = await artifacts.getBuildInfo(fqn);
+    const refs =
+        (info && info.output.contracts[art.sourceName][art.contractName].evm.deployedBytecode.immutableReferences) || {};
+
+    const live = await ctx.ethers.provider.getCode(addr);
+    const liveMasked = maskImmutables(live, refs);
+    const wantMasked = maskImmutables(art.deployedBytecode, refs);
+    const liveHash = ctx.ethers.keccak256(liveMasked);
+    const wantHash = ctx.ethers.keccak256(wantMasked);
+    if (liveHash !== wantHash) {
+        throw new Error(
+            `timelock ${addr} code hash ${liveHash} is not the compiled TPIXOwnerTimelock (${wantHash}) — refusing to hand anything to it`
+        );
+    }
+    return liveHash;
+}
+
+/**
+ * Before any ownership leaves the EOA: the timelock must be the one `deploy` recorded (unless
+ * TIMELOCK_OVERRIDE=1), must be real TPIXOwnerTimelock code, and must give the EOA its roles.
+ * requireTimelock alone only checks roles, which any contract can fake.
+ */
+async function requireTrustedTimelock(ctx) {
+    const rec = readRecord(ctx.config.recordPath);
+    const recorded = rec && rec.address ? ctx.ethers.getAddress(rec.address.toLowerCase()) : null;
+    const chosen = timelockAddress(ctx);
+    if (!ctx.config.allowTimelockOverride) {
+        if (!recorded) {
+            throw new Error(`no timelock record at ${ctx.config.recordPath} — run HANDOVER_MODE=deploy (or set TIMELOCK_OVERRIDE=1 to trust TIMELOCK)`);
+        }
+        if (!same(chosen, recorded)) {
+            throw new Error(`TIMELOCK ${chosen} is not the recorded timelock ${recorded} — refusing (TIMELOCK_OVERRIDE=1 if this is really intended)`);
+        }
+    }
+    const res = await requireTimelock(ctx);
+    await requireTimelockCode(ctx, res.addr);
+    return res;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // modes
 // ─────────────────────────────────────────────────────────────────────────────
@@ -351,8 +458,8 @@ async function plan(ctx) {
     // anything else in the registry the EOA controls
     for (const o of config.others) {
         if ((await ethers.provider.getCode(o.address)) === "0x") continue;
-        const own = await tryCall(() => new ethers.Contract(o.address, OWNABLE_ABI, ethers.provider).owner());
-        const fts = await tryCall(() => new ethers.Contract(o.address, FEE_SETTER_ABI, ethers.provider).feeToSetter());
+        const own = await tryCall(() => new ethers.Contract(o.address, OWNABLE_ABI, ethers.provider).owner(), `${o.name}.owner()`);
+        const fts = await tryCall(() => new ethers.Contract(o.address, FEE_SETTER_ABI, ethers.provider).feeToSetter(), `${o.name}.feeToSetter()`);
         if (same(own, config.ownerEoa) || same(fts, config.ownerEoa)) status.others.push(o);
     }
     if (status.others.length) {
@@ -363,6 +470,7 @@ async function plan(ctx) {
     log("\nsteps (each mode is safe to re-run; set the same env every time):");
     log("  1. HANDOVER_MODE=deploy    deploy TPIXOwnerTimelock (delay 0) + grant CANCELLER to the backup");
     log("  2. HANDOVER_MODE=transfer  setGuardian(GUARDIANS) on Minter/Vault, transferOwnership / setFeeToSetter → timelock");
+    log("     (+ CONFIRM_ONE_STEP=ValidatorKYC — one-step Ownable, final at once; timelock must match the record + code hash)");
     log("  3. HANDOVER_MODE=accept    acceptOwnership() through the timelock (delay 0)");
     log(`  4. HANDOVER_MODE=finalize  updateDelay(${config.minDelay}) through the timelock, then verify`);
     log("  (HANDOVER_MODE=verify re-checks everything any time)");
@@ -423,13 +531,30 @@ async function transfer(ctx) {
     const { config, log, ethers } = ctx;
     await checkChain(ctx);
     await requireSigner(ctx);
-    const { addr: tlAddr } = await requireTimelock(ctx);
+    const { addr: tlAddr } = await requireTrustedTimelock(ctx);
     const me = ctx.signer.address;
     const results = {};
 
+    // read everything first, refuse before ANY transaction if a one-step handover is not confirmed
+    const reads = [];
     for (const t of config.targets) {
         const r = await readTarget(ctx, t);
         if (!r.hasCode) throw new Error(`${t.name} ${t.address} has no code on this chain`);
+        reads.push(r);
+    }
+    const confirmed = config.confirmOneStep || [];
+    const unconfirmed = reads.filter(
+        (r) => r.kind === "ownable" && !handedOver(r, tlAddr) && same(r.controller, me) && !confirmed.includes(r.name)
+    );
+    if (unconfirmed.length) {
+        const names = unconfirmed.map((r) => r.name).join(",");
+        throw new Error(
+            `${names}: one-step transferOwnership is final at once (no accept step) — set CONFIRM_ONE_STEP=${names} to confirm`
+        );
+    }
+
+    for (const r of reads) {
+        const t = r;
         if (handedOver(r, tlAddr) || (r.twoStep && same(r.pendingOwner, tlAddr))) {
             log(`  ${t.name}: already ${handedOver(r, tlAddr) ? "owned by" : "pending to"} the timelock — skip`);
             results[t.name] = "skip";
@@ -601,4 +726,6 @@ module.exports = {
     verify,
     run,
     throughTimelock,
+    isMissingFunction,
+    requireTimelockCode,
 };
