@@ -390,7 +390,7 @@ extension _ObsidianHome on _HomeScreenState {
       sublineColor: subColor,
       walletValueLabel: l.t('obs.walletValue'),
       walletValue: wholeText,
-      address: _obsShortAddress(wallet.address),
+      address: _obsShortAddress(wallet.displayAddress),
       gasText: chain.isGasless
           ? l.t('obs.gasFree')
           : l.t('obs.gasPaidIn').replaceAll('{symbol}', chain.symbol),
@@ -406,7 +406,7 @@ extension _ObsidianHome on _HomeScreenState {
   }
 
   void _obsCopyAddress(WalletProvider wallet, LocaleProvider l) {
-    final a = wallet.address;
+    final a = wallet.displayAddress; // แบบ checksum — ดู utils/address_format.dart
     if (a == null) return;
     Clipboard.setData(ClipboardData(text: a));
     SynthService.playTap();

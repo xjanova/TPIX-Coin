@@ -739,8 +739,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ),
             GestureDetector(
               onTap: () {
-                if (wallet.address != null) {
-                  Clipboard.setData(ClipboardData(text: wallet.address!));
+                final a = wallet.displayAddress; // แบบ checksum — ดู utils/address_format.dart
+                if (a != null) {
+                  Clipboard.setData(ClipboardData(text: a));
                   SynthService.playTap();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(l.t('home.copied')), backgroundColor: AppTheme.success, duration: const Duration(seconds: 1)),
