@@ -24,6 +24,8 @@ const lib = require('./lib');
  *                       fetchBindings, recoverAddress, now, log, alert, loadState, saveState, exists, maintenanceHeld
  */
 const ALERT_REPEAT_SECONDS = 3600;
+/** ข้ามรอบเพราะอ่านอะไรไม่ได้ติดกันกี่รอบถึงจะ alert (รอบละนาที → ~15 นาที) */
+const DEFAULT_ALERT_AFTER_FAILURES = 15;
 
 function createWatcher(cfg, d) {
     /** ทุกคำสั่ง docker ผ่านที่นี่ — argv นอกรายการ lib.dockerArgvAllowed ไม่ถูกส่งเลย */
@@ -80,21 +82,59 @@ function createWatcher(cfg, d) {
         }
     }
 
+    // ข้ามรอบเพราะอ่านอะไรไม่ได้ (ระดับ err) หรือ throw ติดกันหลายรอบ = มีอะไรพังค้าง ไม่ใช่เน็ตสะดุด
+    // ระหว่างนั้นไม่มีใครถูกโหวตเข้า — แจ้งคนเมื่อครบ alertAfterFailures รอบ (ซ้ำได้ชั่วโมงละครั้ง)
+    // ข้ามรอบโดยตั้งใจ (PAUSE / งานบำรุงรักษา / ไม่มี validator ในเครื่อง) ไม่นับและไม่รีเซ็ต
+    let failStreak = 0;
+    let failReason = null;
+    let neutral = false;
+    function fail(reason, fields = {}) {
+        failReason = reason;
+        return d.log('err', 'skip_tick', { reason, ...fields });
+    }
+    function skip(level, fields) {
+        neutral = true;
+        return d.log(level, 'skip_tick', fields);
+    }
+    async function noteFailure(reason, error) {
+        failStreak++;
+        const after = cfg.alertAfterFailures || DEFAULT_ALERT_AFTER_FAILURES;
+        if (failStreak < after) return;
+        await alertOnce('stuck', `auto-vote skipped ${failStreak} checks in a row (last: ${reason}) — nobody is voted in until this is fixed`, {
+            reason, error, streak: failStreak,
+        });
+    }
+
     async function tick() {
+        failReason = null;
+        neutral = false;
+        let result;
+        try {
+            result = await tickOnce();
+        } catch (e) {
+            await noteFailure('exception', String((e && e.shortMessage) || (e && e.message) || e));
+            throw e;
+        }
+        if (failReason) await noteFailure(failReason);
+        else if (!neutral) failStreak = 0;
+        return result;
+    }
+
+    async function tickOnce() {
         const log = d.log;
-        if (d.exists(cfg.pauseFile)) return log('notice', 'skip_tick', { reason: 'paused', pause_file: cfg.pauseFile });
-        if (await d.maintenanceHeld()) return log('notice', 'skip_tick', { reason: 'maintenance_lock_held' });
+        if (d.exists(cfg.pauseFile)) return skip('notice', { reason: 'paused', pause_file: cfg.pauseFile });
+        if (await d.maintenanceHeld()) return skip('notice', { reason: 'maintenance_lock_held' });
 
         const ps = await docker(['ps', '--filter', 'status=running', '--format', '{{.Names}}']);
-        if (!ps.ok) return log('err', 'skip_tick', { reason: 'docker_ps_failed', stderr: ps.stderr.trim().slice(0, 300) });
+        if (!ps.ok) return fail('docker_ps_failed', { stderr: ps.stderr.trim().slice(0, 300) });
         const containers = lib.localValidators(ps.stdout);
-        if (containers.length === 0) return log('warning', 'skip_tick', { reason: 'no_local_validator_running' });
+        if (containers.length === 0) return skip('warning', { reason: 'no_local_validator_running' });
 
         // เชนต้องเดิน — เสียงเข้าบล็อกตอนผู้เสนอได้คิว เชนค้าง = โหวตไม่มีผลและเสี่ยงสับสน
         const head = await d.chain.latestBlock();
         const now = d.now();
         if (!head || now - Number(head.timestamp) > cfg.maxHeadAge) {
-            return log('err', 'skip_tick', { reason: 'chain_not_progressing', head: head ? head.number : null, head_age: head ? now - Number(head.timestamp) : null });
+            return fail('chain_not_progressing', { head: head ? head.number : null, head_age: head ? now - Number(head.timestamp) : null });
         }
 
         let snapshot = null;
@@ -102,13 +142,13 @@ function createWatcher(cfg, d) {
             const r = await edge(c, ['ibft', 'snapshot', '--json']);
             if (r.ok && (snapshot = lib.parseSnapshot(r.stdout))) break;
         }
-        if (!snapshot) return log('err', 'skip_tick', { reason: 'ibft_snapshot_unreadable' });
+        if (!snapshot) return fail('ibft_snapshot_unreadable');
 
         let rows;
         try { rows = await d.fetchBindings(); } catch (e) {
             const error = String((e && e.message) || e);
             if (e && e.alert) await alertOnce('bindings', `bindings list rejected: ${error}`, {});
-            return log('err', 'skip_tick', { reason: 'bindings_unreadable', error });
+            return fail('bindings_unreadable', { error });
         }
         const { byWallet, conflicts } = lib.indexBindings(rows);
         for (const w of conflicts) log('warning', 'decision', { staking_wallet: w, eligible: false, reason: 'binding_conflict' });
@@ -145,7 +185,7 @@ function createWatcher(cfg, d) {
         const candidatesByContainer = new Map();
         for (const c of containers) {
             const r = await edge(c, ['ibft', 'candidates', '--json']);
-            if (!r.ok) return log('err', 'skip_tick', { reason: 'ibft_candidates_unreadable', container: c });
+            if (!r.ok) return fail('ibft_candidates_unreadable', { container: c });
             candidatesByContainer.set(c, lib.parseCandidates(r.stdout));
         }
 

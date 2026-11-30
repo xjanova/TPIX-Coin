@@ -53,11 +53,12 @@ const CFG = {
     pauseFile: env.TPIX_AUTOVOTE_PAUSE_FILE || '/state/PAUSE',
     maintLock: env.TPIX_MAINT_LOCK || '/hostrun/tpix-chain-maint.lock',
     alertUrl: env.TPIX_AUTOVOTE_ALERT_URL || '',
+    alertAfterFailures: Number(env.TPIX_AUTOVOTE_ALERT_AFTER_FAILURES || 15),
     dryRun: args.has('--dry-run') || env.TPIX_AUTOVOTE_DRY_RUN !== '0',
     once: args.has('--once'),
 };
 // ค่าตัวเลขพัง = ไม่เริ่ม (cooldown 0 หรือ NaN จะปลดตัวจำกัดอัตราทิ้ง)
-for (const k of ['interval', 'cooldown', 'maxBatch', 'maxHeadAge']) {
+for (const k of ['interval', 'cooldown', 'maxBatch', 'maxHeadAge', 'alertAfterFailures']) {
     if (!Number.isFinite(CFG[k]) || CFG[k] < 1) {
         process.stderr.write(`bad config ${k}=${CFG[k]}\n`);
         process.exit(2);

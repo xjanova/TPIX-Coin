@@ -340,6 +340,47 @@ test('skips the whole tick when anything is unreadable or unsafe', async () => {
     }
 });
 
+test('a check that keeps failing alerts after N rounds in a row (once per hour); a good round resets', async () => {
+    const { w } = await eligibleWorld({ bindingsFail: true });
+    const watcher = createWatcher({ ...CFG, alertAfterFailures: 3 }, w.deps);
+    const stuck = () => w.alerts.filter((x) => /checks in a row/.test(x.message));
+    await watcher.tick();
+    await watcher.tick();
+    assert.equal(stuck().length, 0, 'a short outage is not alerted');
+    await watcher.tick();
+    assert.equal(stuck().length, 1);
+    assert.match(stuck()[0].message, /skipped 3 checks in a row \(last: bindings_unreadable\)/);
+    await watcher.tick();
+    assert.equal(stuck().length, 1, 'not again within the hour');
+
+    // intentional skips (PAUSE) neither count nor reset; a good round resets
+    const w2 = (await eligibleWorld({ bindingsFail: true })).w;
+    const v2 = createWatcher({ ...CFG, alertAfterFailures: 2 }, w2.deps);
+    await v2.tick();
+    w2.paused = true;
+    await v2.tick();
+    w2.paused = false;
+    w2.bindingsFail = false;
+    await v2.tick(); // good round → streak 0
+    w2.bindingsFail = true;
+    await v2.tick();
+    assert.equal(w2.alerts.filter((x) => /checks in a row/.test(x.message)).length, 0);
+    await v2.tick();
+    assert.equal(w2.alerts.filter((x) => /checks in a row/.test(x.message)).length, 1);
+});
+
+test('a thrown error counts toward the streak and is still rethrown', async () => {
+    const w = world();
+    w.deps.chain.latestBlock = async () => { throw new Error('rpc down'); };
+    const watcher = createWatcher({ ...CFG, alertAfterFailures: 2 }, w.deps);
+    await assert.rejects(watcher.tick(), /rpc down/);
+    assert.equal(w.alerts.length, 0);
+    await assert.rejects(watcher.tick(), /rpc down/);
+    assert.equal(w.alerts.length, 1);
+    assert.match(w.alerts[0].message, /last: exception/);
+    assert.equal(w.alerts[0].error, 'rpc down');
+});
+
 test('a failed proposal is still recorded (no retry storm) and alerts', async () => {
     const { w, a } = await eligibleWorld({ failPropose: true });
     await createWatcher(CFG, w.deps).tick();

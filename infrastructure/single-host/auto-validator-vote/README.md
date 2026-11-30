@@ -20,7 +20,8 @@ this host. It never votes `drop`.
 (ALERT เรื่องเดิมไม่เกินชั่วโมงละครั้ง) · เสนอได้ 1 ครั้ง/ผู้สมัคร/ชั่วโมง (จำในหน่วยความจำก่อน แล้วค่อยเขียนไฟล์ —
 เขียนไม่ได้ = ALERT แต่ยังจำกัดอัตราจากหน่วยความจำ · ไฟล์อ่านไม่ได้ตอนเริ่ม = ไม่เสนอใครเลย + ALERT จนกว่าจะแก้) ·
 ข้ามถ้าอยู่ใน `ibft candidates` แล้ว · BLS ซ้ำกับตัวในชุด = ข้าม · node ID ต้องเป็นเพียร์กับ validator หรือ
-`tpix-bootnode` ในเครื่องนี้ · ข้ามรอบเมื่อเชนไม่เดิน / มีงานถือ `/run/tpix-chain-maint.lock` / อ่านอะไรไม่ได้ ·
+`tpix-bootnode` ในเครื่องนี้ · ข้ามรอบเมื่อเชนไม่เดิน / มีงานถือ `/run/tpix-chain-maint.lock` / อ่านอะไรไม่ได้
+(อ่านไม่ได้ติดกัน 15 รอบ = ALERT `skipped N checks in a row` — ตั้งด้วย `TPIX_AUTOVOTE_ALERT_AFTER_FAILURES`) ·
 รายการผูกหน้าละไม่เกิน 2 MB / 15 วินาที — ใหญ่เกิน / เว็บบอก `truncated` / หน้าเกิน 50 = ข้ามรอบ + ALERT
 
 ไฟล์ state เสีย (`/var/lib/tpix-auto-validator-vote/state.json`): ดู ALERT แล้วแก้หรือลบไฟล์ทิ้ง

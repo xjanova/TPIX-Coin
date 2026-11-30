@@ -262,6 +262,9 @@ contract RewardToken is ERC20, Ownable, Pausable {
     // แก้ด้วยวิธีมาตรฐาน (magnified dividend + correction): ทุกครั้งที่ยอดของกระเป๋าเปลี่ยน
     // บันทึกค่าชดเชย = dividendPerShare × ยอดที่เปลี่ยน กระเป๋าจึงได้ปันผลเฉพาะช่วงที่ถือจริง
     // ตัวสัญญาเอง (กองปันผล) ไม่นับเป็นผู้ถือ และไม่อยู่ในตัวหาร
+    //
+    // ⚠ แก้ในซอร์สเท่านั้น — RewardTokenCreator ที่ deploy แล้ว (0x08D4…4938, ผูกกับ factory 0x4daE…518C
+    // แบบ immutable) ยังสร้างโค้ดรุ่นเก่า ต้อง deploy creator + factory ใหม่ก่อน: docs/REWARD-TOKEN-ONCHAIN.md
 
     /// @dev ซัพพลายที่มีสิทธิ์รับปันผล = ทั้งหมด ลบเหรียญที่อยู่ในกองของสัญญาเอง
     function _eligibleSupply() internal view returns (uint256) {
