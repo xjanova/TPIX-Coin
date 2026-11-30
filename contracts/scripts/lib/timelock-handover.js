@@ -93,7 +93,10 @@ function loadRegistry(registryPath) {
  *   BACKUP_CANCELLER   required for every mode except plan
  *   TIMELOCK           optional — reuse this timelock (else the record in deployments/)
  *   TIMELOCK_OVERRIDE  1 = let `deploy` adopt / `transfer` use a TIMELOCK that differs from the record
- *                      (code hash is still checked; without it `deploy` never rewrites the record to another address)
+ *                      (without it `deploy` never rewrites the record to another address). Either way the
+ *                      code hash, the creation tx and every role holder are still checked.
+ *   TIMELOCK_DEPLOY_TX hash of the tx that created TIMELOCK — needed when it is not the recorded one
+ *                      (the record keeps the hash for the timelock `deploy` made)
  *   CONFIRM_ONE_STEP   comma list of one-step Ownable targets `transfer` may hand over (e.g. ValidatorKYC) —
  *                      transferOwnership on those is final at once, there is no accept step to catch a mistake
  *   OWNER_EOA          optional — default: `owner` of NodeRegistryV2 in the registry
@@ -122,6 +125,9 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
 
     const timelock = env.TIMELOCK ? parseAddress(ethers, env.TIMELOCK, "TIMELOCK") : null;
     const allowTimelockOverride = /^(1|true|yes)$/i.test((env.TIMELOCK_OVERRIDE || "").trim());
+    const rawDeployTx = (env.TIMELOCK_DEPLOY_TX || "").trim();
+    if (rawDeployTx && !/^0x[0-9a-fA-F]{64}$/.test(rawDeployTx)) throw new Error(`TIMELOCK_DEPLOY_TX is not a transaction hash: "${rawDeployTx}"`);
+    const timelockDeployTx = rawDeployTx ? rawDeployTx.toLowerCase() : null;
     const confirmOneStep = (env.CONFIRM_ONE_STEP || "")
         .split(",")
         .map((s) => s.trim())
@@ -155,6 +161,7 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
         backupCanceller,
         timelock,
         allowTimelockOverride,
+        timelockDeployTx,
         confirmOneStep,
         guardians,
         includeKyc,
@@ -171,6 +178,10 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+/** TPIXOwnerTimelock constructor (minDelay, proposers, executors, admin) */
+const TL_ARGS = ["uint256", "address[]", "address[]", "address"];
+/** eth_getLogs block span per call — Polygon Edge's default json-rpc-block-range-limit is 1000 */
+const LOG_CHUNK = 1000;
 
 /**
  * true only when the error proves the contract has no such view function:
@@ -391,10 +402,107 @@ async function requireTimelockCode(ctx, addr) {
     return liveHash;
 }
 
+/** The tx that created `addr`: TIMELOCK_DEPLOY_TX, else the record's deployTx when it is the recorded one. */
+function creationTxFor(ctx, addr) {
+    if (ctx.config.timelockDeployTx) return ctx.config.timelockDeployTx;
+    const rec = readRecord(ctx.config.recordPath);
+    if (rec && same(rec.address, addr) && rec.deployTx) return rec.deployTx;
+    return null;
+}
+
+/**
+ * Prove WHO runs `addr` — requireTimelockCode only proves WHAT it is. Runtime code says nothing about
+ * storage: the constructor args (or hand-made init code that writes the role slots itself and then
+ * returns the genuine runtime code) decide who holds the roles, and OZ AccessControl cannot list them.
+ *  1. The creation tx must be a plain deploy whose input is EXACTLY the compiled TPIXOwnerTimelock
+ *     creation code + (minDelay, [ownerEoa], [ownerEoa], address(0)) — so the genuine constructor
+ *     ran, with no extra proposer / executor / admin.
+ *  2. From that block on every RoleGranted is replayed and confirmed with hasRole (after a genuine
+ *     constructor every role change emits one): the only admin is the timelock itself, the only
+ *     proposer and executor the owner EOA (never the open executor address(0)), cancellers only the
+ *     owner EOA and the backup.
+ * Fails closed: a creation tx it cannot find or a log range it cannot read stops the run.
+ * Returns the creation tx hash.
+ */
+async function requireTimelockOrigin(ctx, addr, deployTxHash) {
+    const { ethers, config } = ctx;
+    if (!deployTxHash) {
+        throw new Error(
+            `cannot tell who holds the roles on timelock ${addr} without the tx that created it — ` +
+                "set TIMELOCK_DEPLOY_TX=<creation tx hash> (the explorer shows it on the contract page)"
+        );
+    }
+    const tx = await ethers.provider.getTransaction(deployTxHash);
+    const receipt = await ethers.provider.getTransactionReceipt(deployTxHash);
+    if (!tx || !receipt) throw new Error(`creation tx ${deployTxHash} of timelock ${addr} is not on this chain`);
+    if (tx.to || receipt.status !== 1 || !same(receipt.contractAddress, addr)) {
+        throw new Error(`tx ${deployTxHash} is not a direct deploy that created ${addr} — refusing`);
+    }
+
+    const artifacts = ctx.artifacts || require("hardhat").artifacts;
+    const creation = (await artifacts.readArtifact("TPIXOwnerTimelock")).bytecode.toLowerCase();
+    const input = String(tx.data || "").toLowerCase();
+    let genuine = false;
+    if (input.startsWith(creation) && input.length >= creation.length + 64) {
+        const args = "0x" + input.slice(creation.length);
+        const minDelay = BigInt(args.slice(0, 66));
+        const want = ethers.AbiCoder.defaultAbiCoder().encode(TL_ARGS, [minDelay, [config.ownerEoa], [config.ownerEoa], ZERO]);
+        genuine = args === want.toLowerCase();
+    }
+    if (!genuine) {
+        throw new Error(
+            `timelock ${addr} was not created by the TPIXOwnerTimelock constructor with proposer = executor = ${config.ownerEoa} ` +
+                "and no admin — refusing, its role holders cannot be trusted"
+        );
+    }
+
+    const tl = await timelockAt(ctx, addr);
+    const r = await roles(tl);
+    const grantedTopic = tl.interface.getEvent("RoleGranted").topicHash;
+    const latest = await ethers.provider.getBlockNumber();
+    const seen = new Map(); // role → Set(lowercase account)
+    for (let from = receipt.blockNumber; from <= latest; from += LOG_CHUNK) {
+        const to = Math.min(from + LOG_CHUNK - 1, latest);
+        let logs;
+        try {
+            logs = await ethers.provider.getLogs({ address: addr, fromBlock: from, toBlock: to });
+        } catch (e) {
+            throw new Error(`could not read the role history of timelock ${addr} (blocks ${from}-${to}: ${e.shortMessage || e.message}) — refusing`);
+        }
+        for (const l of logs) {
+            if (l.topics.length < 3 || l.topics[0] !== grantedTopic) continue;
+            const role = l.topics[1];
+            if (!seen.has(role)) seen.set(role, new Set());
+            seen.get(role).add(("0x" + l.topics[2].slice(26)).toLowerCase());
+        }
+    }
+    // the constructor always grants the timelock its own admin role — not seeing it means the scan missed blocks
+    if (!(seen.get(r.ADMIN) || new Set()).has(addr.toLowerCase())) {
+        throw new Error(`role history of timelock ${addr} is incomplete (no constructor RoleGranted) — refusing`);
+    }
+
+    const allowed = {
+        ADMIN: [addr],
+        PROPOSER: [config.ownerEoa],
+        EXECUTOR: [config.ownerEoa],
+        CANCELLER: [config.ownerEoa, config.backupCanceller],
+    };
+    const extra = [];
+    for (const [name, role] of Object.entries(r)) {
+        for (const acct of seen.get(role) || []) {
+            if (allowed[name].some((a) => same(a, acct))) continue;
+            if (await tl.hasRole(role, acct)) extra.push(`${name}_ROLE ${ethers.getAddress(acct)}${acct === ZERO ? " (open to anyone)" : ""}`);
+        }
+    }
+    if (extra.length) throw new Error(`timelock ${addr} gives roles to others: ${extra.join("; ")} — refusing`);
+    return deployTxHash;
+}
+
 /**
  * Before any ownership leaves the EOA: the timelock must be the one `deploy` recorded (unless
- * TIMELOCK_OVERRIDE=1), must be real TPIXOwnerTimelock code, and must give the EOA its roles.
- * requireTimelock alone only checks roles, which any contract can fake.
+ * TIMELOCK_OVERRIDE=1), must be real TPIXOwnerTimelock code, must have been built by the genuine
+ * constructor, and must give its roles to the owner EOA (+ backup canceller) and nobody else.
+ * requireTimelock alone only checks the EOA's roles, not who else holds one.
  */
 async function requireTrustedTimelock(ctx) {
     const rec = readRecord(ctx.config.recordPath);
@@ -402,7 +510,10 @@ async function requireTrustedTimelock(ctx) {
     const chosen = timelockAddress(ctx);
     if (!ctx.config.allowTimelockOverride) {
         if (!recorded) {
-            throw new Error(`no timelock record at ${ctx.config.recordPath} — run HANDOVER_MODE=deploy (or set TIMELOCK_OVERRIDE=1 to trust TIMELOCK)`);
+            throw new Error(
+                `no timelock record at ${ctx.config.recordPath} — if a timelock was already deployed, restore that file ` +
+                    "(or TIMELOCK_OVERRIDE=1 + TIMELOCK + TIMELOCK_DEPLOY_TX); only if none was ever deployed, run HANDOVER_MODE=deploy"
+            );
         }
         if (!same(chosen, recorded)) {
             throw new Error(`TIMELOCK ${chosen} is not the recorded timelock ${recorded} — refusing (TIMELOCK_OVERRIDE=1 if this is really intended)`);
@@ -410,6 +521,7 @@ async function requireTrustedTimelock(ctx) {
     }
     const res = await requireTimelock(ctx);
     await requireTimelockCode(ctx, res.addr);
+    await requireTimelockOrigin(ctx, res.addr, creationTxFor(ctx, res.addr));
     return res;
 }
 
@@ -488,7 +600,7 @@ async function plan(ctx) {
     log("\nsteps (each mode is safe to re-run; set the same env every time):");
     log("  1. HANDOVER_MODE=deploy    deploy TPIXOwnerTimelock (delay 0) + grant CANCELLER to the backup");
     log("  2. HANDOVER_MODE=transfer  setGuardian(GUARDIANS) on Minter/Vault, transferOwnership / setFeeToSetter → timelock");
-    log("     (timelock must match the record + code hash; with INCLUDE_KYC=1 also CONFIRM_ONE_STEP=ValidatorKYC — one-step Ownable, final at once)");
+    log("     (timelock must match the record + code hash + creation tx, no other role holders; with INCLUDE_KYC=1 also CONFIRM_ONE_STEP=ValidatorKYC — one-step Ownable, final at once)");
     log("  3. HANDOVER_MODE=accept    acceptOwnership() through the timelock (delay 0)");
     log(`  4. HANDOVER_MODE=finalize  updateDelay(${config.minDelay}) through the timelock, then verify`);
     log("  (HANDOVER_MODE=verify re-checks everything any time)");
@@ -501,8 +613,9 @@ async function deploy(ctx) {
     if (same(config.backupCanceller, config.ownerEoa)) throw new Error("BACKUP_CANCELLER must be a different wallet from the owner EOA");
 
     // The record written below is what `transfer` trusts, so adopting an address here gets the same
-    // gate as `transfer`: only the recorded timelock unless TIMELOCK_OVERRIDE=1, and only real
-    // TPIXOwnerTimelock code either way — checked BEFORE the record is (re)written.
+    // gate as `transfer`: only the recorded timelock unless TIMELOCK_OVERRIDE=1, and either way only
+    // real TPIXOwnerTimelock code, built by the genuine constructor, with no role holder besides the
+    // owner EOA / backup canceller — all checked BEFORE the record is (re)written.
     const prev = readRecord(config.recordPath) || {};
     const recorded = prev.address ? ethers.getAddress(prev.address.toLowerCase()) : null;
     let addr = timelockAddress(ctx);
@@ -512,12 +625,15 @@ async function deploy(ctx) {
             throw new Error(
                 recorded
                     ? `TIMELOCK ${addr} is not the recorded timelock ${recorded} — refusing to overwrite the record (TIMELOCK_OVERRIDE=1 if this is really intended)`
-                    : `no timelock record at ${config.recordPath} — unset TIMELOCK to deploy a new one, or set TIMELOCK_OVERRIDE=1 to adopt ${addr}`
+                    : `no timelock record at ${config.recordPath} — if ${addr} is the timelock this handover already deployed, restore ` +
+                          "that file (or adopt it with TIMELOCK_OVERRIDE=1 + TIMELOCK_DEPLOY_TX — code, creation tx and roles are checked). " +
+                          "Do NOT unset TIMELOCK to deploy a new one unless no timelock was ever deployed: that leaves two timelocks"
             );
         }
         if ((await ethers.provider.getCode(addr)) === "0x") throw new Error(`timelock ${addr} has no code — remove the record or fix TIMELOCK`);
         await requireTimelockCode(ctx, addr);
-        log(`timelock already at ${addr} — reusing (code is the compiled TPIXOwnerTimelock)`);
+        deployTx = await requireTimelockOrigin(ctx, addr, creationTxFor(ctx, addr));
+        log(`timelock already at ${addr} — reusing (compiled TPIXOwnerTimelock, created by ${deployTx}, no other role holders)`);
     } else {
         await requireSigner(ctx, config.ownerEoa);
         const F = await ethers.getContractFactory("TPIXOwnerTimelock", ctx.signer);
@@ -543,8 +659,9 @@ async function deploy(ctx) {
         executor: config.ownerEoa,
         cancellers: [config.ownerEoa, config.backupCanceller],
         admin: "self (no external admin)",
-        deployTx: deployTx || prev.deployTx || null,
-        recordedAt: prev.recordedAt || new Date().toISOString(),
+        // the verified creation tx of THIS address; a newly adopted address gets a fresh timestamp
+        deployTx: deployTx || null,
+        recordedAt: (same(addr, recorded) && prev.recordedAt) || new Date().toISOString(),
     });
 
     if (await tl.hasRole(r.CANCELLER, config.backupCanceller)) {

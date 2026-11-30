@@ -379,8 +379,12 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
             fs.rmSync(path.join(recordDir, "timelock-4289.json"));
             await expect(handover.run(await makeCtx("transfer", { timelock: rogueAddr }))).to.be.rejectedWith(/no timelock record/);
 
-            // explicit override: accepted (code + roles still checked)
-            const res = await handover.run(await makeCtx("transfer", { timelock: rogueAddr, allowTimelockOverride: true }));
+            // explicit override: still needs the creation tx (not in the record), then accepted (code, creation tx + roles checked)
+            await expect(handover.run(await makeCtx("transfer", { timelock: rogueAddr, allowTimelockOverride: true }))).to.be.rejectedWith(/TIMELOCK_DEPLOY_TX/);
+            expect(await ethers.provider.getBlockNumber()).to.equal(before);
+            const res = await handover.run(
+                await makeCtx("transfer", { timelock: rogueAddr, allowTimelockOverride: true, timelockDeployTx: rogue.deploymentTransaction().hash })
+            );
             expect(res.ValidatorKYC).to.equal("sent");
             expect(await kyc.owner()).to.equal(rogueAddr);
         });
@@ -403,13 +407,89 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
             expect(JSON.parse(fs.readFileSync(recPath, "utf8")).address).to.equal(recorded);
 
             // re-running with the recorded address (or none) is still a plain reuse
+            const old = JSON.parse(fs.readFileSync(recPath, "utf8"));
             await handover.run(await makeCtx("deploy", { timelock: recorded }));
-            expect(JSON.parse(fs.readFileSync(recPath, "utf8")).address).to.equal(recorded);
+            expect(JSON.parse(fs.readFileSync(recPath, "utf8"))).to.deep.equal(old);
 
-            // no record + TIMELOCK → refused without the override, nothing recorded
+            // adopting another genuine one with the override: the record gets ITS creation tx and a fresh time
+            const rogueTx = rogue.deploymentTransaction().hash;
+            await handover.run(await makeCtx("deploy", { timelock: rogueAddr, allowTimelockOverride: true, timelockDeployTx: rogueTx }));
+            const adopted = JSON.parse(fs.readFileSync(recPath, "utf8"));
+            expect(adopted.address).to.equal(rogueAddr);
+            expect(adopted.deployTx).to.equal(rogueTx);
+            expect(adopted.deployTx).to.not.equal(old.deployTx);
+            expect(adopted.recordedAt).to.not.equal(old.recordedAt);
+
+            // no record + TIMELOCK → refused without the override, nothing recorded; the message says restore, not redeploy
             fs.rmSync(recPath);
-            await expect(handover.run(await makeCtx("deploy", { timelock: rogueAddr }))).to.be.rejectedWith(/no timelock record/);
+            await expect(handover.run(await makeCtx("deploy", { timelock: rogueAddr }))).to.be.rejectedWith(/no timelock record.*restore that file.*Do NOT unset TIMELOCK/);
             expect(fs.existsSync(recPath)).to.equal(false);
+        });
+
+        /** creation code that writes `slots` = 1 itself (no events) and returns the genuine TPIXOwnerTimelock runtime code */
+        async function craftedTimelock(slots) {
+            const runtime = (await require("hardhat").artifacts.readArtifact("TPIXOwnerTimelock")).deployedBytecode.slice(2);
+            const h = (n) => n.toString(16).padStart(4, "0");
+            let pre = slots.map((s) => "6001" + "7f" + s.slice(2) + "55").join(""); // PUSH1 1 · PUSH32 slot · SSTORE
+            const offset = pre.length / 2 + 13;
+            pre += "61" + h(runtime.length / 2) + "80" + "61" + h(offset) + "6000" + "39" + "6000" + "f3"; // CODECOPY + RETURN
+            const rc = await (await eoa.sendTransaction({ data: "0x" + pre + runtime })).wait();
+            return { addr: rc.contractAddress, tx: rc.hash };
+        }
+
+        it("a TPIXOwnerTimelock that gives a role to anyone else is refused by deploy and transfer, even with the override", async function () {
+            await runModes("deploy");
+            const recPath = path.join(recordDir, "timelock-4289.json");
+            const recBefore = fs.readFileSync(recPath, "utf8");
+            const TL = await ethers.getContractFactory("TPIXOwnerTimelock");
+            const coder = ethers.AbiCoder.defaultAbiCoder();
+
+            // 1. genuine code, attacker in the constructor args: admin + extra proposer + extra executor
+            const evil = await TL.deploy(0, [eoa.address, attacker.address], [eoa.address, attacker.address], attacker.address);
+
+            // 2. genuine constructor, roles granted later through the timelock itself (delay 0)
+            const later = await TL.deploy(0, [eoa.address], [eoa.address], ethers.ZeroAddress);
+            const laterAddr = await later.getAddress();
+            const PROPOSER = await later.PROPOSER_ROLE();
+            const EXECUTOR = await later.EXECUTOR_ROLE();
+            for (const [role, who] of [[PROPOSER, attacker.address], [EXECUTOR, ethers.ZeroAddress]]) {
+                const data = later.interface.encodeFunctionData("grantRole", [role, who]);
+                await later.connect(eoa).schedule(laterAddr, 0, data, ethers.ZeroHash, ethers.id(who), 0);
+                await later.connect(eoa).execute(laterAddr, 0, data, ethers.ZeroHash, ethers.id(who));
+            }
+
+            // 3. hand-made init code: sets the EOA's roles + an attacker admin straight in storage, emits nothing
+            const slot = (role, who) =>
+                ethers.keccak256(coder.encode(["address", "bytes32"], [who, ethers.keccak256(coder.encode(["bytes32", "uint256"], [role, 0]))]));
+            const crafted = await craftedTimelock([slot(PROPOSER, eoa.address), slot(EXECUTOR, eoa.address), slot(ethers.ZeroHash, attacker.address)]);
+            const craftedTl = await ethers.getContractAt("TPIXOwnerTimelock", crafted.addr);
+            expect(await craftedTl.hasRole(PROPOSER, eoa.address)).to.equal(true); // passes the old EOA-role + code-hash checks
+            expect(await craftedTl.hasRole(ethers.ZeroHash, attacker.address)).to.equal(true);
+
+            const before = await ethers.provider.getBlockNumber();
+            const cases = [
+                [await evil.getAddress(), evil.deploymentTransaction().hash, /not created by the TPIXOwnerTimelock constructor/],
+                [laterAddr, later.deploymentTransaction().hash, /gives roles to others: PROPOSER_ROLE 0x[0-9a-fA-F]{40}; EXECUTOR_ROLE 0x0{40} \(open to anyone\)/],
+                [crafted.addr, crafted.tx, /not created by the TPIXOwnerTimelock constructor/],
+                [laterAddr, evil.deploymentTransaction().hash, /not a direct deploy that created/],
+                [laterAddr, undefined, /TIMELOCK_DEPLOY_TX/],
+            ];
+            for (const [tl, tx, why] of cases) {
+                for (const mode of ["deploy", "transfer"]) {
+                    await expect(
+                        handover.run(await makeCtx(mode, { timelock: tl, allowTimelockOverride: true, timelockDeployTx: tx }))
+                    ).to.be.rejectedWith(why);
+                }
+            }
+            expect(await ethers.provider.getBlockNumber()).to.equal(before); // nothing sent
+            expect(fs.readFileSync(recPath, "utf8")).to.equal(recBefore); // record untouched
+            expect(await kyc.owner()).to.equal(eoa.address);
+            expect(await minter.pendingOwner()).to.equal(ethers.ZeroAddress);
+
+            // a record pointed at the crafted one (local file tampering) is refused by transfer too
+            fs.writeFileSync(recPath, JSON.stringify({ address: crafted.addr, deployTx: crafted.tx }));
+            await expect(handover.run(await makeCtx("transfer"))).to.be.rejectedWith(/not created by the TPIXOwnerTimelock constructor/);
+            expect(await kyc.owner()).to.equal(eoa.address);
         });
 
         it("transfer refuses a timelock whose code is not the compiled TPIXOwnerTimelock", async function () {
@@ -440,6 +520,10 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
             const cfg = handover.configFromEnv({ ethers, env: { CONFIRM_ONE_STEP: "ValidatorKYC", TIMELOCK_OVERRIDE: "1" }, registryPath, recordDir });
             expect(cfg.confirmOneStep).to.deep.equal(["ValidatorKYC"]);
             expect(cfg.allowTimelockOverride).to.equal(true);
+            expect(cfg.timelockDeployTx).to.equal(null);
+            const h = "0x" + "Ab".repeat(32);
+            expect(handover.configFromEnv({ ethers, env: { TIMELOCK_DEPLOY_TX: h }, registryPath, recordDir }).timelockDeployTx).to.equal(h.toLowerCase());
+            expect(() => handover.configFromEnv({ ethers, env: { TIMELOCK_DEPLOY_TX: "0x1234" }, registryPath, recordDir })).to.throw(/TIMELOCK_DEPLOY_TX/);
         });
     });
 });

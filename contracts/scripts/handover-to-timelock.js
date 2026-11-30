@@ -17,9 +17,13 @@
  *                      approval would wait 48 h.
  *   CONFIRM_ONE_STEP   required by `transfer` for one-step Ownable targets (transferOwnership is final at
  *                      once): ValidatorKYC when INCLUDE_KYC=1, TPIXTokenFactoryV2/TPIXNFTFactory if one-step.
- *   TIMELOCK           reuse this timelock address (default: deployments/timelock-4289.json).
- *                      `transfer` refuses a TIMELOCK that differs from that record unless TIMELOCK_OVERRIDE=1,
- *                      and always checks the address runs the compiled TPIXOwnerTimelock code.
+ *   TIMELOCK           reuse this timelock address (default: deployments/timelock-4289.json — keep a copy of
+ *                      that file; it is the only link to the timelock `deploy` made).
+ *                      `deploy` and `transfer` both refuse a TIMELOCK that differs from that record unless
+ *                      TIMELOCK_OVERRIDE=1, and always check that the address runs the compiled
+ *                      TPIXOwnerTimelock code, was built by its constructor with proposer = executor = the
+ *                      owner EOA and no admin, and gives no role to anyone but the owner EOA / backup canceller.
+ *   TIMELOCK_DEPLOY_TX the tx that created TIMELOCK — needed with TIMELOCK_OVERRIDE (the record keeps it otherwise)
  *   OWNER_EOA          default: NodeRegistryV2.owner in deployed-contracts.json
  *   GUARDIANS          comma list made guardian on TPIXBridgeMinter / TPIXBridgeVault before the
  *                      handover so they can still pause instantly (default: OWNER_EOA; "none" = skip)

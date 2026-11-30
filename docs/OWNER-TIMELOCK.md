@@ -90,6 +90,14 @@ $env:CONFIRM_ONE_STEP = "ValidatorKYC"   # one-step Ownable — transferOwnershi
 ```
 - With `INCLUDE_KYC=1` but without `CONFIRM_ONE_STEP=ValidatorKYC`, `transfer` stops before sending anything.
 - Set the same `INCLUDE_KYC` for `finalize` and `verify` as for `transfer`, or they check a different list.
-- `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`. The same gate holds in `deploy`: re-running it with a different `TIMELOCK` is refused (and the record is left alone) unless `TIMELOCK_OVERRIDE=1`, and even then the code hash below must match before the record is rewritten.
+- `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`. The same gate holds in `deploy`: re-running it with a different `TIMELOCK` is refused (and the record is left alone) unless `TIMELOCK_OVERRIDE=1`, and even then the checks below must pass before the record is rewritten.
+- `contracts/deployments/` is not in git. Keep a copy of `timelock-4289.json` once `deploy` writes it. If it is lost mid-handover, restore it, or adopt the address with `TIMELOCK_OVERRIDE=1` + `TIMELOCK` + `TIMELOCK_DEPLOY_TX`. Do not unset `TIMELOCK` and deploy again: that makes a second timelock.
 - The timelock's runtime code must hash to the compiled `TPIXOwnerTimelock` (immutables masked). A look-alike with the same roles is refused, even with the override.
+- Runtime code does not show who holds the roles, so two more checks run, even with the override:
+  - **Creation tx:** must be a direct deploy whose input is exactly the compiled creation code + `(minDelay, [owner EOA], [owner EOA], address(0))`. The recorded `deployTx`, or `TIMELOCK_DEPLOY_TX`, names that tx.
+  - **Role history:** every `RoleGranted` since then is replayed and checked with `hasRole`. Refused if any of these is true:
+    - an admin other than the timelock itself;
+    - a proposer or executor other than the owner EOA;
+    - an open executor (`address(0)`);
+    - a canceller other than the owner EOA and the backup.
 - If a `pendingOwner()` read fails with a network/RPC error, the run stops with "RPC/network problem". It is never taken to mean the contract is one-step.
