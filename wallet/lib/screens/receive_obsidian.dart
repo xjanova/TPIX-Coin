@@ -172,7 +172,8 @@ class _ObsidianReceiveViewState extends State<ObsidianReceiveView> {
   Widget build(BuildContext context) {
     final l = context.watch<LocaleProvider>();
     final wallet = context.watch<WalletProvider>();
-    final address = wallet.address ?? '';
+    // แบบ checksum — คนจะเอาไปวางในกระดานเทรด (บางเจ้าไม่รับตัวเล็กล้วน) ดู utils/address_format.dart
+    final address = wallet.displayAddress ?? '';
     final topInset = MediaQuery.paddingOf(context).top;
     final chains = ChainConfig.all;
     final chain = chains[_chainIndex.clamp(0, chains.length - 1)];

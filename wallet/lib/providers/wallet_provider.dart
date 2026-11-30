@@ -20,6 +20,7 @@ import '../services/token_service.dart';
 import '../services/token_trust.dart';
 import '../services/wallet_auth_service.dart';
 import '../services/wallet_service.dart';
+import '../utils/address_format.dart';
 import '../utils/units.dart';
 
 class WalletProvider extends ChangeNotifier {
@@ -94,7 +95,27 @@ class WalletProvider extends ChangeNotifier {
   String? get mnemonic => _mnemonic;
   String? get error => _error;
   String? get lastTxHash => _lastTxHash;
-  String get shortAddress => _walletService.shortAddress;
+
+  /// ที่อยู่สำหรับโชว์ / คัดลอก / QR — แบบ checksum EIP-55 (กระดานเทรดบางเจ้าไม่รับตัวเล็กล้วน)
+  /// ใช้ [address] (ตัวเล็ก) ต่อสำหรับเทียบ / คีย์ข้อมูลเหมือนเดิม — ดู utils/address_format.dart
+  String? get displayAddress {
+    final a = address; // ผ่าน getter (เทสต์ override ได้)
+    if (a == null) return null;
+    if (_displayAddressOf != a) {
+      _displayAddressOf = a;
+      _displayAddress = checksumAddress(a);
+    }
+    return _displayAddress;
+  }
+
+  String? _displayAddressOf;
+  String? _displayAddress;
+
+  String get shortAddress {
+    final a = displayAddress;
+    if (a == null || a.length < 12) return a ?? '';
+    return '${a.substring(0, 6)}...${a.substring(a.length - 4)}';
+  }
   List<TxRecord> get txHistory => _txHistory;
   bool get isScanning => _isScanning;
 

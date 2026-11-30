@@ -47,7 +47,8 @@ class ReceiveScreen extends StatelessWidget {
     final wallet = context.watch<WalletProvider>();
     final l = context.watch<LocaleProvider>();
     final c = AppColors.of(context);
-    final address = wallet.address ?? '';
+    // แบบ checksum — คนจะเอาไปวางในกระดานเทรด (บางเจ้าไม่รับตัวเล็กล้วน) ดู utils/address_format.dart
+    final address = wallet.displayAddress ?? '';
 
     return Scaffold(
       body: TpixScreenBackground(

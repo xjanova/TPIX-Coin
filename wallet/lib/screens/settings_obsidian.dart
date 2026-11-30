@@ -225,7 +225,7 @@ extension _ObsidianSettings on _SettingsScreenState {
 
   Widget _obsProfileCard(LocaleProvider l, WalletProvider wallet) {
     final st = ObsidianStyle.of(context);
-    final address = wallet.address;
+    final address = wallet.displayAddress; // แบบ checksum — ดู utils/address_format.dart
     final short = address == null || address.length < 12
         ? (address ?? '—')
         : '${address.substring(0, 6)}…${address.substring(address.length - 4)}';
