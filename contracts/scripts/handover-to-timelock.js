@@ -12,8 +12,11 @@
  *
  * Optional env:
  *   MIN_DELAY          seconds, default 172800 (48 h) — set by `finalize` as the very last step
- *   CONFIRM_ONE_STEP   required by `transfer`: ValidatorKYC (one-step Ownable — transferOwnership is
- *                      final at once). Comma list; add TPIXTokenFactoryV2/TPIXNFTFactory if they are one-step.
+ *   INCLUDE_KYC        1 = also hand over ValidatorKYC. Off by default: the web admin approves KYC with the
+ *                      owner wallet (submit/approve/reject/erase are onlyOwner), so behind the timelock every
+ *                      approval would wait 48 h.
+ *   CONFIRM_ONE_STEP   required by `transfer` for one-step Ownable targets (transferOwnership is final at
+ *                      once): ValidatorKYC when INCLUDE_KYC=1, TPIXTokenFactoryV2/TPIXNFTFactory if one-step.
  *   TIMELOCK           reuse this timelock address (default: deployments/timelock-4289.json).
  *                      `transfer` refuses a TIMELOCK that differs from that record unless TIMELOCK_OVERRIDE=1,
  *                      and always checks the address runs the compiled TPIXOwnerTimelock code.

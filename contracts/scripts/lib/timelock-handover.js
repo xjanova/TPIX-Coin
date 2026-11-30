@@ -33,9 +33,16 @@ const CORE_TARGETS = [
     { name: "TPIXBridgeMinter", guardians: true },
     { name: "TPIXBridgeVault", guardians: true },
     { name: "NodeRegistryV2", guardians: false },
-    { name: "ValidatorKYC", guardians: false },
     { name: "TPIXDEXFactory", guardians: false, kind: "feeToSetter" },
 ];
+/**
+ * Only with INCLUDE_KYC=1. ValidatorKYC stays with the owner EOA by default: submitKYC / approveKYC /
+ * rejectKYC / eraseKYCData are onlyOwner and the web admin (Admin → Validator KYC) signs them with the
+ * owner wallet for every applicant. Behind the timelock each of those would wait MIN_DELAY (48 h), and
+ * a PDPA erasure request could not be honoured promptly. Hand it over only after KYC moves to its own
+ * role/contract, or if a 48 h wait per approval is really wanted.
+ */
+const KYC_TARGETS = [{ name: "ValidatorKYC", guardians: false }];
 /** Owned by a different key (0xBa46…D50a) — only with INCLUDE_FACTORIES=1, and that key must sign `transfer`. */
 const FACTORY_TARGETS = [
     { name: "TPIXTokenFactoryV2", guardians: false },
@@ -91,6 +98,7 @@ function loadRegistry(registryPath) {
  *   OWNER_EOA          optional — default: `owner` of NodeRegistryV2 in the registry
  *   GUARDIANS          comma list kept/added as guardian on the bridge contracts before transfer
  *                      (default: OWNER_EOA; "none" = do not touch guardians)
+ *   INCLUDE_KYC        1 = also hand over ValidatorKYC (off by default — see KYC_TARGETS)
  *   INCLUDE_FACTORIES  1 = also hand over TPIXTokenFactoryV2 / TPIXNFTFactory (off by default)
  */
 function configFromEnv({ ethers, env, registryPath, recordDir }) {
@@ -123,8 +131,9 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
     if (rawG.toLowerCase() === "none") guardians = [];
     else if (rawG) guardians = rawG.split(",").map((g, i) => parseAddress(ethers, g, `GUARDIANS[${i}]`));
 
+    const includeKyc = /^(1|true|yes)$/i.test((env.INCLUDE_KYC || "").trim());
     const includeFactories = /^(1|true|yes)$/i.test((env.INCLUDE_FACTORIES || "").trim());
-    const wanted = includeFactories ? [...CORE_TARGETS, ...FACTORY_TARGETS] : CORE_TARGETS;
+    const wanted = [...CORE_TARGETS, ...(includeKyc ? KYC_TARGETS : []), ...(includeFactories ? FACTORY_TARGETS : [])];
     const targets = [];
     for (const t of wanted) {
         const entry = byName(t.name);
@@ -147,6 +156,7 @@ function configFromEnv({ ethers, env, registryPath, recordDir }) {
         allowTimelockOverride,
         confirmOneStep,
         guardians,
+        includeKyc,
         includeFactories,
         targets,
         others,
@@ -414,6 +424,13 @@ async function plan(ctx) {
     log(`chain ${chainId} · owner EOA ${config.ownerEoa} · signer ${ctx.signer ? ctx.signer.address : "(none)"}`);
     log(`target delay ${config.minDelay}s (${Number(config.minDelay) / 3600} h) · backup canceller ${config.backupCanceller || "(BACKUP_CANCELLER not set)"}`);
     log(`guardians kept on the bridge contracts: ${config.guardians.length ? config.guardians.join(", ") : "(none — GUARDIANS=none)"}`);
+    log(
+        `ValidatorKYC: ${
+            config.includeKyc
+                ? "INCLUDED — every submit/approve/reject/erase KYC will wait the full delay"
+                : "stays with the owner EOA (web admin signs KYC approvals with it; INCLUDE_KYC=1 to hand it over too)"
+        }`
+    );
     log(`factories (TPIXTokenFactoryV2 / TPIXNFTFactory): ${config.includeFactories ? "INCLUDED" : "skipped (INCLUDE_FACTORIES not set)"}`);
 
     const status = { chainId, timelock: null, targets: [], others: [] };
@@ -470,7 +487,7 @@ async function plan(ctx) {
     log("\nsteps (each mode is safe to re-run; set the same env every time):");
     log("  1. HANDOVER_MODE=deploy    deploy TPIXOwnerTimelock (delay 0) + grant CANCELLER to the backup");
     log("  2. HANDOVER_MODE=transfer  setGuardian(GUARDIANS) on Minter/Vault, transferOwnership / setFeeToSetter → timelock");
-    log("     (+ CONFIRM_ONE_STEP=ValidatorKYC — one-step Ownable, final at once; timelock must match the record + code hash)");
+    log("     (timelock must match the record + code hash; with INCLUDE_KYC=1 also CONFIRM_ONE_STEP=ValidatorKYC — one-step Ownable, final at once)");
     log("  3. HANDOVER_MODE=accept    acceptOwnership() through the timelock (delay 0)");
     log(`  4. HANDOVER_MODE=finalize  updateDelay(${config.minDelay}) through the timelock, then verify`);
     log("  (HANDOVER_MODE=verify re-checks everything any time)");
@@ -715,6 +732,7 @@ module.exports = {
     DEFAULT_MIN_DELAY,
     EXPECTED_CHAIN_ID,
     CORE_TARGETS,
+    KYC_TARGETS,
     FACTORY_TARGETS,
     MODES,
     configFromEnv,

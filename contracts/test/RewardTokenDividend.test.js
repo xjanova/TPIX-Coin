@@ -150,13 +150,19 @@ describe("RewardToken — dividend accounting", function () {
         expect(await t.withdrawableDividendOf(alice.address)).to.equal(due);
     });
 
-    it("ซัพพลายเกิน MAX_SUPPLY สร้างหรือ mint ไม่ได้", async function () {
+    it("ซัพพลายเกิน MAX_SUPPLY สร้างหรือ mint ไม่ได้ (เฉพาะโหมดปันผล)", async function () {
         const F = await ethers.getContractFactory("RewardToken");
         const max = 10n ** 33n;
         await expect(F.deploy("R", "R", 18, max + 1n, issuer.address, true, true, true, true, 1, 100, 0, 0, 0))
             .to.be.revertedWith("RT: supply too large");
         const t = await F.deploy("R", "R", 18, max, issuer.address, true, true, true, true, 1, 100, 0, 0, 0);
         await expect(t.connect(issuer).mint(alice.address, 1n)).to.be.revertedWith("RT: supply too large");
+
+        // reflection ไม่มีบัญชีปันผล — ซัพพลายใหญ่กว่าเพดานได้ และโอน/เผาค่าธรรมเนียมได้ปกติ
+        const r = await F.deploy("R", "R", 18, max * 10n, issuer.address, true, true, true, true, 0, 100, 0, 0, 0);
+        await r.connect(issuer).mint(alice.address, max);
+        await r.connect(alice).transfer(bob.address, max);
+        expect(await r.balanceOf(bob.address)).to.equal(max - max / 100n);
     });
 
     it("ไม่มีผู้มีสิทธิ์ตอนเก็บค่าธรรมเนียม — ทบไปแจกรอบหน้า ไม่ค้างถาวร", async function () {

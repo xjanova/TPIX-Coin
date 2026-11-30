@@ -96,17 +96,23 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
         await expect(handover.run(ctx)).to.be.rejectedWith(/wrong chain/);
     });
 
-    it("configFromEnv reads the real registry: default plan, 48 h, EOA from NodeRegistryV2, factories off", async function () {
+    it("configFromEnv reads the real registry: default plan, 48 h, EOA from NodeRegistryV2, KYC + factories off", async function () {
         const registryPath = path.join(__dirname, "..", "deployed-contracts.json");
         const cfg = handover.configFromEnv({ ethers, env: {}, registryPath, recordDir });
         expect(cfg.mode).to.equal("plan");
         expect(cfg.minDelay).to.equal(DELAY);
         expect(cfg.ownerEoa).to.equal("0xD2eAB07809921fcB36c7AB72D7B5D8D2C12A67d7");
+        // ValidatorKYC stays with the EOA by default — the web admin signs every KYC approval with it
+        expect(cfg.includeKyc).to.equal(false);
         expect(cfg.targets.map((t) => t.name)).to.deep.equal([
-            "USDT_TPIX", "TPIXBridgeMinter", "TPIXBridgeVault", "NodeRegistryV2", "ValidatorKYC", "TPIXDEXFactory",
+            "USDT_TPIX", "TPIXBridgeMinter", "TPIXBridgeVault", "NodeRegistryV2", "TPIXDEXFactory",
         ]);
+        expect(cfg.others.map((o) => o.name)).to.include("ValidatorKYC"); // plan still reports it as EOA-controlled
         expect(cfg.targets.find((t) => t.name === "NodeRegistryV2").address).to.equal("0x0611E3747B3D29d5f2a6347a66e93dE066344098");
-        expect(cfg.targets.find((t) => t.name === "ValidatorKYC").address).to.equal("0x55E918D8D4D3EC9499f26981B49769Af7Fc094a3");
+
+        const withKyc = handover.configFromEnv({ ethers, env: { INCLUDE_KYC: "1" }, registryPath, recordDir });
+        expect(withKyc.includeKyc).to.equal(true);
+        expect(withKyc.targets.find((t) => t.name === "ValidatorKYC").address).to.equal("0x55E918D8D4D3EC9499f26981B49769Af7Fc094a3");
 
         const withF = handover.configFromEnv({ ethers, env: { INCLUDE_FACTORIES: "1", BACKUP_CANCELLER: backup.address, HANDOVER_MODE: "deploy" }, registryPath, recordDir });
         expect(withF.targets.map((t) => t.name)).to.include.members(["TPIXTokenFactoryV2", "TPIXNFTFactory"]);
@@ -125,7 +131,26 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
         for (const t of status.targets) expect(t.controller).to.equal(eoa.address);
     });
 
-    describe("after deploy → transfer → accept → finalize", function () {
+    it("default list (no ValidatorKYC): handover + verify pass, the EOA still approves KYC at once", async function () {
+        const noKyc = async (mode) => {
+            const ctx = await makeCtx(mode, { confirmOneStep: [] });
+            ctx.config.targets = ctx.config.targets.filter((t) => t.name !== "ValidatorKYC");
+            return ctx;
+        };
+        for (const m of ["deploy", "transfer", "accept"]) await handover.run(await noKyc(m));
+        expect(await handover.run(await noKyc("finalize")), logs.join("\n")).to.deep.equal([]);
+
+        const tl = await timelock();
+        expect(await registry.owner()).to.equal(await tl.getAddress());
+        expect(await kyc.owner()).to.equal(eoa.address);
+
+        // the web admin's daily flow keeps working without any 48 h wait
+        await kyc.connect(other).giveConsent();
+        await kyc.submitKYC(other.address, ethers.id("docs"));
+        await expect(kyc.approveKYC(other.address)).to.emit(kyc, "KYCApproved");
+    });
+
+    describe("after deploy → transfer → accept → finalize (INCLUDE_KYC=1)", function () {
         let tl;
         beforeEach(async function () {
             const out = await runModes("deploy", "transfer", "accept", "finalize");

@@ -29,6 +29,10 @@ ExecStartPre=/bin/sh -c 'exec /usr/bin/docker run -d --name tpix-autovote-docker
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /etc/tpix-auto-validator-vote-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro \
   haproxy:3.0-alpine@sha256:7430e63d3052198b18a40665b59a5826bc428e8bceb0c561d82258149ef855ee'
+# ไฟล์คิวบำรุงรักษาต้องมีอยู่ก่อน bind (ถ้าไม่มี docker จะสร้างเป็นโฟลเดอร์แทน) — flock ของ watchdog/backup ใช้ไฟล์เดิมได้ตามปกติ
+# เห็นแค่ไฟล์นี้ไฟล์เดียว ไม่ใช่ /run ทั้งก้อน (ใน /run มี docker.sock และไฟล์ runtime อื่นของเครื่อง)
+# ห้าม rm ไฟล์นี้ระหว่างที่บริการรัน: bind ผูกกับ inode เดิม ไฟล์ใหม่ที่สร้างทับจะไม่ถูกเห็น (restart บริการแก้ได้)
+ExecStartPre=/bin/sh -c 'test -f /run/tpix-chain-maint.lock || { umask 022 && : >> /run/tpix-chain-maint.lock; }'
 # ตัวโหวต: สร้างไว้ก่อน → ต่อเครือข่ายเชน → start -a (log เข้า journald ผ่าน stdout)
 ExecStartPre=/usr/bin/docker create --name tpix-auto-validator-vote \
   --network tpix-autovote \
@@ -38,7 +42,7 @@ ExecStartPre=/usr/bin/docker create --name tpix-auto-validator-vote \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
   --cap-drop ALL --security-opt no-new-privileges \
   -v /var/lib/tpix-auto-validator-vote:/state \
-  -v /run:/hostrun:ro \
+  -v /run/tpix-chain-maint.lock:/hostrun/tpix-chain-maint.lock:ro \
   --memory 256m --cpus 0.5 --pids-limit 128 \
   tpix-auto-validator-vote:local
 ExecStartPre=/usr/bin/docker network connect ${TPIX_CHAIN_NETWORK} tpix-auto-validator-vote

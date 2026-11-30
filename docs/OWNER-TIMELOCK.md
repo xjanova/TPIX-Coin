@@ -1,8 +1,11 @@
 # Owner Timelock (48 h) — TPIX Chain 4289
 
 ใครเป็นเจ้าของสัญญาแอดมิน / Who owns the admin contracts:
-`USDT_TPIX`, `TPIXBridgeMinter`, `TPIXBridgeVault`, `NodeRegistryV2`, `ValidatorKYC`, and `TPIXDEXFactory` (`feeToSetter`) are all owned by **TPIXOwnerTimelock**.
+`USDT_TPIX`, `TPIXBridgeMinter`, `TPIXBridgeVault`, `NodeRegistryV2`, and `TPIXDEXFactory` (`feeToSetter`) are all owned by **TPIXOwnerTimelock**.
 Its address is in `contracts/deployments/timelock-4289.json`.
+
+`ValidatorKYC` ยังเป็นของ owner EOA โดยตั้งใจ — หน้าแอดมิน Validator KYC บนเว็บใช้กระเป๋า owner เรียก `submitKYC` / `approveKYC` / `rejectKYC` / `eraseKYCData` (onlyOwner) ทุกครั้งที่มีผู้สมัคร ถ้าอยู่หลัง timelock ทุกการอนุมัติต้องรอ 48 ชม. และคำขอลบข้อมูลตาม PDPA ทำทันทีไม่ได้
+`ValidatorKYC` stays with the owner EOA on purpose: the web admin signs every KYC submit/approve/reject/erase with it. Hand it over later with `INCLUDE_KYC=1` (see §5) once KYC has its own role, or if a 48 h wait per approval is wanted.
 
 | Role | Who | Can do |
 |---|---|---|
@@ -65,6 +68,8 @@ await (await m.pause()).wait()        // from a guardian key
 ```
 On 2026-11-30 the Minter was a USDT_TPIX bridge and the EOA was not (check `BridgeSet` events for others), so pausing the Minter stops new USDT_TPIX at once. A full token freeze (transfers) still takes 48 h.
 Uptime reports on NodeRegistryV2 keep working through `uptimeOracle` (not owner-only).
+ระวัง: ถ้ากุญแจ uptime oracle หลุด `setUptimeOracle(0x0)` ก็ต้องรอ 48 ชม. — ระหว่างนั้นกุญแจนั้นตั้ง uptime ได้ (แตะเงินต้น/รางวัลที่ได้ไปแล้วไม่ได้).
+If the uptime-oracle key leaks, `setUptimeOracle(0x0)` also waits 48 h; that key can only set uptime meanwhile.
 
 ระวัง: `setGuardian` เองก็ต้องผ่าน timelock — เพิ่ม guardian ล่วงหน้า อย่ารอวันเกิดเหตุ.
 Adding a guardian also takes 48 h — add them before you need them.
@@ -73,13 +78,18 @@ Adding a guardian also takes 48 h — add them before you need them.
 
 `contracts/scripts/handover-to-timelock.js` (modes `plan` · `deploy` · `transfer` · `accept` · `finalize` · `verify`). Run `HANDOVER_MODE=verify` any time to re-check the owners, the 48 h delay, and the roles.
 
-`transfer` ต้องตั้งเพิ่ม / extra env for `transfer`:
+`transfer`:
 ```powershell
 $env:HANDOVER_MODE    = "transfer"
-$env:CONFIRM_ONE_STEP = "ValidatorKYC"   # one-step Ownable — transferOwnership is final at once, no accept step
 npx hardhat run scripts/handover-to-timelock.js --network tpix
 ```
-- Without `CONFIRM_ONE_STEP=ValidatorKYC`, `transfer` stops before sending anything.
+ValidatorKYC ด้วย (ไม่แนะนำตอนนี้) / to include ValidatorKYC as well (not recommended yet):
+```powershell
+$env:INCLUDE_KYC      = "1"
+$env:CONFIRM_ONE_STEP = "ValidatorKYC"   # one-step Ownable — transferOwnership is final at once, no accept step
+```
+- With `INCLUDE_KYC=1` but without `CONFIRM_ONE_STEP=ValidatorKYC`, `transfer` stops before sending anything.
+- Set the same `INCLUDE_KYC` for `finalize` and `verify` as for `transfer`, or they check a different list.
 - `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`.
 - The timelock's runtime code must hash to the compiled `TPIXOwnerTimelock` (immutables masked). A look-alike with the same roles is refused, even with the override.
 - If a `pendingOwner()` read fails with a network/RPC error, the run stops with "RPC/network problem". It is never taken to mean the contract is one-step.

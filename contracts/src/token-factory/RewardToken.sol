@@ -80,7 +80,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
     ///      ที่ 1e36 + ซัพพลาย ≤ 1e33 ต้องโอนทั้งซัพพลายราว 2×10^8 รอบก่อนจะถึงเพดาน
     uint256 private constant MAGNITUDE = 1e36;
 
-    /// @notice ซัพพลายสูงสุด (หน่วยเล็กสุด) — 1e33 = 10^15 เหรียญที่ 18 ทศนิยม
+    /// @notice ซัพพลายสูงสุด (หน่วยเล็กสุด) ของโหมดปันผล (type 1/2) — 1e33 = 10^15 เหรียญที่ 18 ทศนิยม
     uint256 public constant MAX_SUPPLY = 1e33;
 
     /// @notice ไม่ปล่อยให้ผู้มีสิทธิ์รับปันผลเหลือน้อยกว่า 1/1000 ของซัพพลาย
@@ -149,7 +149,8 @@ contract RewardToken is ERC20, Ownable, Pausable {
         require(vestingDuration_ == 0 || vestingDuration_ >= vestingCliff_, "RT: duration < cliff");
 
         require(decimals_ <= 18, "RT: decimals > 18");
-        require(totalSupply_ <= MAX_SUPPLY, "RT: supply too large");
+        // เพดานนี้กันบัญชีปันผลล้นเท่านั้น — reflection (type 0) ไม่มีบัญชีปันผล จึงไม่จำกัด
+        require(rewardType_ == 0 || totalSupply_ <= MAX_SUPPLY, "RT: supply too large");
         _decimals = decimals_;
         isMintable = mintable_;
         isBurnable = burnable_;
@@ -194,7 +195,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
         if (isPausable) _requireNotPaused();
 
         // โหมดปันผล: เหรียญที่ส่งเข้าสัญญาตรง ๆ จะไม่มีเจ้าของและไม่ถูกแจก — ปฏิเสธไว้ก่อน
-        // (ค่าธรรมเนียมและการเคลมใช้ super._update ไม่ผ่านจุดนี้)
+        // (ค่าธรรมเนียมเข้ากองใช้ super._update ตรง ไม่ผ่านจุดนี้ · การเคลมผ่านจุดนี้แต่ to = ผู้เคลม)
         if (rewardType >= 1) require(to != address(this), "RT: send to pool");
 
         // Blacklist
@@ -409,7 +410,7 @@ contract RewardToken is ERC20, Ownable, Pausable {
 
     function mint(address to, uint256 amount) external onlyOwner {
         require(isMintable, "RT: minting disabled");
-        require(totalSupply() + amount <= MAX_SUPPLY, "RT: supply too large");
+        require(rewardType == 0 || totalSupply() + amount <= MAX_SUPPLY, "RT: supply too large");
         _mint(to, amount);
     }
 
