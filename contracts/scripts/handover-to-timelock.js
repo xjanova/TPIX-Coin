@@ -12,7 +12,11 @@
  *
  * Optional env:
  *   MIN_DELAY          seconds, default 172800 (48 h) — set by `finalize` as the very last step
- *   TIMELOCK           reuse this timelock address (default: deployments/timelock-4289.json)
+ *   CONFIRM_ONE_STEP   required by `transfer`: ValidatorKYC (one-step Ownable — transferOwnership is
+ *                      final at once). Comma list; add TPIXTokenFactoryV2/TPIXNFTFactory if they are one-step.
+ *   TIMELOCK           reuse this timelock address (default: deployments/timelock-4289.json).
+ *                      `transfer` refuses a TIMELOCK that differs from that record unless TIMELOCK_OVERRIDE=1,
+ *                      and always checks the address runs the compiled TPIXOwnerTimelock code.
  *   OWNER_EOA          default: NodeRegistryV2.owner in deployed-contracts.json
  *   GUARDIANS          comma list made guardian on TPIXBridgeMinter / TPIXBridgeVault before the
  *                      handover so they can still pause instantly (default: OWNER_EOA; "none" = skip)
@@ -39,7 +43,7 @@ async function main() {
     const local = hre.network.name === "hardhat" || hre.network.name === "localhost";
     console.log(`network ${hre.network.name}${local ? " (LOCAL — nothing here touches TPIX Chain)" : ""} · mode ${config.mode}\n`);
 
-    const ctx = { ethers: hre.ethers, signer: signer || null, config, log: (...a) => console.log(...a) };
+    const ctx = { ethers: hre.ethers, artifacts: hre.artifacts, signer: signer || null, config, log: (...a) => console.log(...a) };
     const result = await handover.run(ctx);
 
     if (Array.isArray(result) && result.length) process.exitCode = 1; // verify / finalize found problems
