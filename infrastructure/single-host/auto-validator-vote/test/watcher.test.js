@@ -21,11 +21,21 @@ function bindingMessage(w, v, bls) {
 
 async function applicant(seed) {
     const wallet = new ethers.Wallet('0x' + seed.repeat(32));
-    const v = new ethers.Wallet('0x' + (seed === 'aa' ? 'bb' : seed === 'cc' ? 'dd' : 'ef').repeat(32)).address.toLowerCase();
+    const vKey = new ethers.Wallet('0x' + (seed === 'aa' ? 'bb' : seed === 'cc' ? 'dd' : 'ef').repeat(32));
+    return person(wallet, vKey, '0x' + seed.repeat(48));
+}
+
+async function person(wallet, vKey, bls) {
     const w = wallet.address.toLowerCase();
-    const bls = '0x' + seed.repeat(48);
+    const v = vKey.address.toLowerCase();
     const message = bindingMessage(w, v, bls);
-    return { w, v, bls, row: { staking_wallet: w, validator_address: v, bls_public_key: bls, node_id: NODE_ID, message, signature: await wallet.signMessage(message), updated_at: 'x' } };
+    return {
+        w, v, bls,
+        row: {
+            staking_wallet: w, validator_address: v, bls_public_key: bls, node_id: NODE_ID, message,
+            signature: await wallet.signMessage(message), validator_signature: await vKey.signMessage(message), updated_at: 'x',
+        },
+    };
 }
 
 /** สภาพแวดล้อมปลอม — ปรับได้ทีละส่วน */
@@ -162,25 +172,138 @@ test('not eligible: KYC missing, not Active, wrong tier, already in set', async 
     }
 });
 
-test('more than 3 eligible at once → none proposed, alert raised', async () => {
+async function fourPeople() {
     const people = [];
     for (const s of ['a1', 'b2', 'c3', 'd4']) {
-        const wallet = new ethers.Wallet('0x' + s.repeat(32));
-        const w = wallet.address.toLowerCase();
-        const v = new ethers.Wallet('0x' + (s + '9').padEnd(64, '7')).address.toLowerCase();
-        const bls = '0x' + s.repeat(48);
-        const message = bindingMessage(w, v, bls);
-        people.push({ w, row: { staking_wallet: w, validator_address: v, bls_public_key: bls, node_id: NODE_ID, message, signature: await wallet.signMessage(message) } });
+        people.push(await person(new ethers.Wallet('0x' + s.repeat(32)), new ethers.Wallet('0x' + (s + '9').padEnd(64, '7')), '0x' + s.repeat(48)));
     }
-    const w = world({
+    return people;
+}
+
+function crowdWorld(people, over = {}) {
+    return world({
         nodes: Object.fromEntries(people.map((p) => [p.w, { tier: 3, status: 1 }])),
         kyc: Object.fromEntries(people.map((p) => [p.w, true])),
         bindings: people.map((p) => p.row),
+        ...over,
     });
-    await createWatcher(CFG, w.deps).tick();
+}
+
+test('more than 3 eligible at once → none proposed, alert raised once per hour', async () => {
+    const people = await fourPeople();
+    const w = crowdWorld(people);
+    let now = NOW;
+    w.deps.now = () => now;
+    w.deps.chain.latestBlock = async () => ({ number: 100, timestamp: now - 2 });
+    const watcher = createWatcher(CFG, w.deps);
+    await watcher.tick();
     assert.equal(proposals(w).length, 0);
     assert.equal(w.alerts.length, 1);
-    assert.match(w.alerts[0].message, /4 candidates eligible at once/);
+    assert.match(w.alerts[0].message, /4 new candidates eligible at once/);
+
+    // รอบถัดไปทุกนาทีในชั่วโมงเดียวกัน — ไม่ alert ซ้ำ
+    for (let i = 1; i <= 59; i++) { now = NOW + i * 60; await watcher.tick(); }
+    assert.equal(w.alerts.length, 1);
+    assert.ok(w.logs.some((l) => l.event === 'alert_suppressed'));
+    now = NOW + 3600;
+    await watcher.tick();
+    assert.equal(w.alerts.length, 2);
+});
+
+test('candidates already pending in ibft candidates do not trip the batch cap', async () => {
+    const people = await fourPeople();
+    // ตัวแรกเสนอค้างอยู่ในทั้งสองเครื่องแล้ว → ใหม่จริง 3 ตัว
+    const w = crowdWorld(people, { candidates: { 'tpix-validator-1': [people[0].v], 'tpix-validator-2': [people[0].v] } });
+    await createWatcher(CFG, w.deps).tick();
+    assert.equal(w.alerts.length, 0);
+    assert.equal(proposals(w).length, 6); // 3 ตัว × 2 เครื่อง
+    assert.ok(proposals(w).every((e) => e[4] !== people[0].v));
+});
+
+test('refuses any docker command outside the allowlist (e.g. a peer hub that is not tpix-bootnode)', async () => {
+    const { w } = await eligibleWorld({ running: ['tpix-validator-1', 'tpix-validator-2', 'evil'], peers: { evil: [NODE_ID] } });
+    await createWatcher({ ...CFG, peerHubs: ['evil'] }, w.deps).tick();
+    assert.ok(w.execs.every((e) => e[0] !== 'evil'));
+    assert.ok(w.logs.some((l) => l.event === 'docker_refused'));
+    assert.equal(proposals(w).length, 0); // ไม่ได้เป็นเพียร์กับเครื่องที่อนุญาต → ไม่เสนอ
+});
+
+test('binding without a validator-key signature is not eligible', async () => {
+    const { w, a } = await eligibleWorld();
+    delete w.bindings[0].validator_signature;
+    await createWatcher(CFG, w.deps).tick();
+    assert.equal(proposals(w).length, 0);
+    assert.ok(w.logs.some((l) => l.event === 'decision' && l.staking_wallet === a.w && l.reason === 'no_validator_signature'));
+});
+
+test('state file unreadable at start → proposes nothing and alerts (no empty cooldowns)', async () => {
+    const { w } = await eligibleWorld();
+    w.deps.loadState = () => { throw new SyntaxError('Unexpected token'); };
+    await createWatcher(CFG, w.deps).tick();
+    assert.equal(proposals(w).length, 0);
+    assert.ok(w.logs.some((l) => l.reason === 'state_unreadable'));
+    assert.equal(w.alerts.length, 1);
+    assert.match(w.alerts[0].message, /state file unreadable/);
+
+    // ไฟล์ผิดรูป (ไม่ใช่ {proposals:{...}}) ก็นับว่าอ่านไม่ได้
+    const { w: w2 } = await eligibleWorld({ state: { proposals: [] } });
+    await createWatcher(CFG, w2.deps).tick();
+    assert.equal(proposals(w2).length, 0);
+});
+
+test('state file breaks after start → in-memory cooldowns still apply', async () => {
+    const { w, a } = await eligibleWorld();
+    let now = NOW;
+    w.deps.now = () => now;
+    w.deps.chain.latestBlock = async () => ({ number: 100, timestamp: now - 2 });
+    const watcher = createWatcher(CFG, w.deps);
+    await watcher.tick();
+    assert.equal(proposals(w).length, 2);
+
+    w.deps.loadState = () => { throw new SyntaxError('Unexpected end of JSON input'); };
+    w.execs = [];
+    now = NOW + 600;
+    await watcher.tick();
+    assert.equal(proposals(w).length, 0);
+    assert.ok(w.logs.some((l) => l.reason === 'rate_limited' && l.address === a.v));
+});
+
+test('saveState failing → alert, keep running, still rate-limited from memory', async () => {
+    const { w, a } = await eligibleWorld();
+    let now = NOW;
+    w.deps.now = () => now;
+    w.deps.chain.latestBlock = async () => ({ number: 100, timestamp: now - 2 });
+    w.deps.saveState = () => { throw new Error('EROFS: read-only file system'); };
+    const watcher = createWatcher(CFG, w.deps);
+    await watcher.tick();
+    assert.equal(proposals(w).length, 2);
+    assert.ok(w.alerts.some((x) => /not writable/.test(x.message)));
+    assert.ok(w.logs.some((l) => l.event === 'state_save_failed'));
+
+    // ไฟล์บนดิสก์ยังว่าง (บันทึกไม่ได้) — แต่หน่วยความจำจำไว้ → ไม่ยิงซ้ำ
+    w.execs = [];
+    now = NOW + 60;
+    await watcher.tick();
+    assert.equal(proposals(w).length, 0);
+    assert.ok(w.logs.some((l) => l.reason === 'rate_limited' && l.address === a.v));
+    assert.equal(w.alerts.filter((x) => /not writable/.test(x.message)).length, 1, 'alerted once, not every minute');
+
+    // ครบชั่วโมง → เสนอได้อีก
+    w.execs = [];
+    now = NOW + 3600;
+    await watcher.tick();
+    assert.equal(proposals(w).length, 2);
+});
+
+test('bindings rejected for an alert-worthy reason (truncated/oversize) → alert once per hour', async () => {
+    const { w } = await eligibleWorld();
+    w.deps.fetchBindings = async () => { const e = new Error('bindings endpoint says the list is truncated'); e.alert = true; throw e; };
+    const watcher = createWatcher(CFG, w.deps);
+    await watcher.tick();
+    await watcher.tick();
+    assert.equal(w.alerts.length, 1);
+    assert.equal(proposals(w).length, 0);
+    assert.ok(w.logs.some((l) => l.reason === 'bindings_unreadable'));
 });
 
 test('guards: BLS reused from the set, node not peered', async () => {
