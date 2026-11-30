@@ -90,6 +90,6 @@ $env:CONFIRM_ONE_STEP = "ValidatorKYC"   # one-step Ownable — transferOwnershi
 ```
 - With `INCLUDE_KYC=1` but without `CONFIRM_ONE_STEP=ValidatorKYC`, `transfer` stops before sending anything.
 - Set the same `INCLUDE_KYC` for `finalize` and `verify` as for `transfer`, or they check a different list.
-- `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`.
+- `transfer` only hands over to the timelock recorded by `deploy` in `contracts/deployments/timelock-4289.json`. A `TIMELOCK` env pointing anywhere else is refused unless `TIMELOCK_OVERRIDE=1`. The same gate holds in `deploy`: re-running it with a different `TIMELOCK` is refused (and the record is left alone) unless `TIMELOCK_OVERRIDE=1`, and even then the code hash below must match before the record is rewritten.
 - The timelock's runtime code must hash to the compiled `TPIXOwnerTimelock` (immutables masked). A look-alike with the same roles is refused, even with the override.
 - If a `pendingOwner()` read fails with a network/RPC error, the run stops with "RPC/network problem". It is never taken to mean the contract is one-step.

@@ -385,6 +385,33 @@ describe("Timelock handover (scripts/handover-to-timelock.js)", function () {
             expect(await kyc.owner()).to.equal(rogueAddr);
         });
 
+        it("deploy cannot rewrite the record to a TIMELOCK that is not the recorded one, nor to foreign code", async function () {
+            await runModes("deploy");
+            const recPath = path.join(recordDir, "timelock-4289.json");
+            const recorded = JSON.parse(fs.readFileSync(recPath, "utf8")).address;
+            const rogue = await (await ethers.getContractFactory("TPIXOwnerTimelock")).deploy(0, [eoa.address], [eoa.address], ethers.ZeroAddress);
+            const rogueAddr = await rogue.getAddress();
+            const fake = await (await ethers.getContractFactory("@openzeppelin/contracts/governance/TimelockController.sol:TimelockController"))
+                .deploy(0, [eoa.address], [eoa.address], ethers.ZeroAddress);
+            const fakeAddr = await fake.getAddress();
+
+            const before = await ethers.provider.getBlockNumber();
+            await expect(handover.run(await makeCtx("deploy", { timelock: rogueAddr }))).to.be.rejectedWith(/not the recorded timelock/);
+            // the override still checks the code, and a refusal leaves the record alone
+            await expect(handover.run(await makeCtx("deploy", { timelock: fakeAddr, allowTimelockOverride: true }))).to.be.rejectedWith(/code hash/);
+            expect(await ethers.provider.getBlockNumber()).to.equal(before);
+            expect(JSON.parse(fs.readFileSync(recPath, "utf8")).address).to.equal(recorded);
+
+            // re-running with the recorded address (or none) is still a plain reuse
+            await handover.run(await makeCtx("deploy", { timelock: recorded }));
+            expect(JSON.parse(fs.readFileSync(recPath, "utf8")).address).to.equal(recorded);
+
+            // no record + TIMELOCK → refused without the override, nothing recorded
+            fs.rmSync(recPath);
+            await expect(handover.run(await makeCtx("deploy", { timelock: rogueAddr }))).to.be.rejectedWith(/no timelock record/);
+            expect(fs.existsSync(recPath)).to.equal(false);
+        });
+
         it("transfer refuses a timelock whose code is not the compiled TPIXOwnerTimelock", async function () {
             // a plain OZ TimelockController: same ABI, same roles, different code → recorded as if deployed by us
             const fake = await (await ethers.getContractFactory("@openzeppelin/contracts/governance/TimelockController.sol:TimelockController"))

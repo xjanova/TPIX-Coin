@@ -92,7 +92,8 @@ function loadRegistry(registryPath) {
  *   MIN_DELAY          seconds, default 172800
  *   BACKUP_CANCELLER   required for every mode except plan
  *   TIMELOCK           optional — reuse this timelock (else the record in deployments/)
- *   TIMELOCK_OVERRIDE  1 = let `transfer` use a TIMELOCK that differs from the record (code hash is still checked)
+ *   TIMELOCK_OVERRIDE  1 = let `deploy` adopt / `transfer` use a TIMELOCK that differs from the record
+ *                      (code hash is still checked; without it `deploy` never rewrites the record to another address)
  *   CONFIRM_ONE_STEP   comma list of one-step Ownable targets `transfer` may hand over (e.g. ValidatorKYC) —
  *                      transferOwnership on those is final at once, there is no accept step to catch a mistake
  *   OWNER_EOA          optional — default: `owner` of NodeRegistryV2 in the registry
@@ -499,11 +500,24 @@ async function deploy(ctx) {
     await checkChain(ctx);
     if (same(config.backupCanceller, config.ownerEoa)) throw new Error("BACKUP_CANCELLER must be a different wallet from the owner EOA");
 
+    // The record written below is what `transfer` trusts, so adopting an address here gets the same
+    // gate as `transfer`: only the recorded timelock unless TIMELOCK_OVERRIDE=1, and only real
+    // TPIXOwnerTimelock code either way — checked BEFORE the record is (re)written.
+    const prev = readRecord(config.recordPath) || {};
+    const recorded = prev.address ? ethers.getAddress(prev.address.toLowerCase()) : null;
     let addr = timelockAddress(ctx);
     let deployTx = null;
     if (addr) {
+        if (!same(addr, recorded) && !config.allowTimelockOverride) {
+            throw new Error(
+                recorded
+                    ? `TIMELOCK ${addr} is not the recorded timelock ${recorded} — refusing to overwrite the record (TIMELOCK_OVERRIDE=1 if this is really intended)`
+                    : `no timelock record at ${config.recordPath} — unset TIMELOCK to deploy a new one, or set TIMELOCK_OVERRIDE=1 to adopt ${addr}`
+            );
+        }
         if ((await ethers.provider.getCode(addr)) === "0x") throw new Error(`timelock ${addr} has no code — remove the record or fix TIMELOCK`);
-        log(`timelock already at ${addr} — reusing`);
+        await requireTimelockCode(ctx, addr);
+        log(`timelock already at ${addr} — reusing (code is the compiled TPIXOwnerTimelock)`);
     } else {
         await requireSigner(ctx, config.ownerEoa);
         const F = await ethers.getContractFactory("TPIXOwnerTimelock", ctx.signer);
@@ -519,7 +533,6 @@ async function deploy(ctx) {
     const { tl, r } = await requireTimelock({ ...ctx, config: { ...config, timelock: addr } });
 
     // the record holds addresses only — never a key
-    const prev = readRecord(config.recordPath) || {};
     writeRecord(config.recordPath, {
         name: "TPIXOwnerTimelock",
         chainId: config.expectedChainId,
