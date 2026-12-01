@@ -163,7 +163,14 @@ class UpdateService {
             file.deleteSync();
           }
           debugPrint('APK download attempt $attempt failed: ${e.type.name}');
-          await Future<void>.delayed(Duration(seconds: 2 * attempt));
+          // พักก่อนลองใหม่ แต่ตื่นทันทีที่ผู้ใช้กดยกเลิก — ไม่งั้นรอบที่ยกเลิกแล้วยังหลับอยู่
+          // แล้วตื่นมาปิด "จอติดค้าง" ทับการโหลดรอบใหม่ที่ผู้ใช้กดเริ่มไประหว่างนั้น
+          final pause = Future<void>.delayed(Duration(seconds: 2 * attempt));
+          await (cancelToken == null
+              ? pause
+              : Future.any<void>([pause, cancelToken.whenCancel.then((_) {})]));
+          final cancelled = cancelToken?.cancelError;
+          if (cancelled != null) throw cancelled;
         }
       }
 
