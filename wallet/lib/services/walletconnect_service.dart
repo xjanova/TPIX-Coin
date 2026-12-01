@@ -6,10 +6,10 @@ import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/services/app_return.dart';
-import 'package:tpix_wallet/services/eip712.dart';
+import 'package:tpix_wallet/services/evm_request_executor.dart';
 import 'package:tpix_wallet/services/rpc_client.dart' show RpcException, RpcUnavailableException;
 import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
-import 'package:tpix_wallet/services/tx_decoder.dart' show TxDecoder, TxFeeQuote, TxFeeState;
+import 'package:tpix_wallet/services/tx_decoder.dart' show TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
@@ -96,6 +96,10 @@ class WalletConnectService extends ChangeNotifier {
 
   /// บัญชีที่ session นี้อนุมัติไว้ตอนเชื่อมต่อ (`eip155:<chain>:<address>`) — null = ไม่เจอ session
   List<String>? _sessionAccounts(String topic) {
+    if (isLocalTopic(topic)) {
+      final local = _localSessions[topic];
+      return local?.accounts().map((a) => 'eip155:${ChainConfig.tpix.chainId}:$a').toList();
+    }
     final lookup = _sessionAccountsLookup;
     if (lookup != null) return lookup(topic);
     try {
@@ -682,7 +686,10 @@ class WalletConnectService extends ChangeNotifier {
     final request = pendingRequest;
     final kit = _walletKit;
     final wallet = _walletProvider;
-    if (request == null || request.id != requestId || kit == null || wallet == null || _busy) return;
+    if (request == null || request.id != requestId || wallet == null || _busy) return;
+    // คำขอจากเบราว์เซอร์ในแอป ตอบกลับหน้าเว็บตรง ๆ ไม่ต้องมี SDK
+    final local = isLocalTopic(request.topic);
+    if (!local && kit == null) return;
     if (shown != null && !identical(request, shown)) return;
 
     _busy = true;
@@ -719,7 +726,11 @@ class WalletConnectService extends ChangeNotifier {
 
     var delivered = false;
     try {
-      await kit.respondSessionRequest(topic: request.topic, response: response);
+      if (local) {
+        _completeLocal(request, response);
+      } else {
+        await kit!.respondSessionRequest(topic: request.topic, response: response);
+      }
       delivered = true;
     } catch (e) {
       debugPrint('[WC] respond failed: ${e.runtimeType}');
@@ -731,62 +742,157 @@ class WalletConnectService extends ChangeNotifier {
       _busy = false;
       _notify();
     }
-    await _afterAnswer(_answeredRequest(request), delivered: delivered, notice: notice != null);
+    // คำขอจากเบราว์เซอร์ในแอป: ไม่มีเว็บภายนอกให้พากลับ
+    if (!local) await _afterAnswer(_answeredRequest(request), delivered: delivered, notice: notice != null);
   }
 
   /// Reject the request the user is looking at.
   Future<void> rejectRequest(int requestId) async {
     final request = pendingRequest;
     final kit = _walletKit;
-    if (request == null || request.id != requestId || kit == null || _busy) return;
+    if (request == null || request.id != requestId || _busy) return;
+    final local = isLocalTopic(request.topic);
+    if (!local && kit == null) return;
 
     _busy = true;
     _notice = null;
     _notify();
-    final delivered = await _respondError(
-      kit,
-      request,
-      const JsonRpcError(code: 4001, message: 'User rejected the request'),
-    );
+    const rejected = JsonRpcError(code: 4001, message: 'User rejected the request');
+    final bool delivered;
+    if (local) {
+      _completeLocal(request, JsonRpcResponse(id: request.id, error: rejected));
+      delivered = true;
+    } else {
+      delivered = await _respondError(kit!, request, rejected);
+    }
     _requests.removeWhere((r) => r.id == request.id);
     if (!delivered) _notice = const WcNotice('wc.answerFailed');
     _busy = false;
     _notify();
-    await _afterAnswer(_answeredRequest(request), delivered: delivered, notice: !delivered);
+    if (!local) await _afterAnswer(_answeredRequest(request), delivered: delivered, notice: !delivered);
   }
 
-  /// คำขอที่ผู้ใช้ยืนยัน → ลายเซ็น / tx hash
-  Future<String> _execute(SessionRequestEvent request, WalletProvider wallet) async {
-    switch (request.method) {
-      case 'personal_sign':
-      case 'eth_sign':
-        final parsed = WcSignParams.parse(request.method, request.params);
-        if (parsed == null) throw const _WcRequestError(-32602, 'Invalid params');
-        // ไบต์ดิบตามที่เว็บส่ง — ระบุที่อยู่มา = ให้ WalletService เช็กซ้ำตอนเซ็นจริง
-        return wallet.signPersonalMessageBytes(parsed.message, expectedAddress: parsed.address);
-      case 'eth_sendTransaction':
-        return _handleSendTransaction(request.params, request.chainId, wallet);
-      case 'eth_signTypedData':
-      case 'eth_signTypedData_v4':
-        return _handleSignTypedData(request.params, request.chainId, wallet);
-      default:
-        throw const _WcRequestError(4200, 'Unsupported method');
+  // ================================================================
+  //  เบราว์เซอร์ในแอป (session ในเครื่อง)
+  // ================================================================
+  //
+  // เว็บที่เปิดในเบราว์เซอร์ของแอปขอเซ็น/ส่งธุรกรรม → เข้าคิวเดียวกับ WalletConnect
+  // = การ์ดเดียวกัน (อ่าน calldata · คำเตือน · ติ๊กตรวจแล้ว · อ่านข้อความจนจบ · หน่วงปุ่ม · PIN)
+  // ตัวตนของเว็บ = origin ที่ WebView รับรอง (ไม่ใช่ metadata ที่เว็บตั้งเอง) — หนึ่ง origin หนึ่ง topic
+
+  static const localTopicPrefix = 'tpix-browser:';
+
+  static bool isLocalTopic(String topic) => topic.startsWith(localTopicPrefix);
+
+  /// topic ของ origin นั้น ("https://tpix.online" → "tpix-browser:https://tpix.online")
+  static String localTopicFor(String origin) => '$localTopicPrefix$origin';
+
+  final Map<String, WcLocalSession> _localSessions = {};
+
+  /// คำขอจากเบราว์เซอร์ → ตัวรอคำตอบของหน้าเว็บ (ผูกกับตัววัตถุคำขอ ไม่ใช่ id ที่เว็บตั้งเอง)
+  final Expando<Completer<String>> _localWaiters = Expando<Completer<String>>('wcLocalWaiter');
+
+  /// เบราว์เซอร์เปิดหน้าเว็บของ origin นี้อยู่ — [WcLocalSession.accounts] = กระเป๋าที่ผู้ใช้อนุญาตให้เว็บนี้เห็น
+  void registerLocalSession(WcLocalSession session) {
+    _localSessions[localTopicFor(session.origin)] = session;
+  }
+
+  /// ออกจากหน้าเว็บนั้นแล้ว (เปลี่ยนเว็บ / ปิดเบราว์เซอร์) — คำขอที่ค้างของเว็บนั้นถูกปฏิเสธทั้งหมด
+  void unregisterLocalSession(String origin) {
+    final topic = localTopicFor(origin);
+    _localSessions.remove(topic);
+    cancelLocalRequests(topic);
+  }
+
+  /// ปฏิเสธคำขอที่ค้างของ [topic] (ยกเว้นตัวที่กำลังเซ็น/ส่งอยู่ — ปล่อยให้จบเอง)
+  void cancelLocalRequests(String topic) {
+    final head = pendingRequest;
+    final dropped = <SessionRequestEvent>[];
+    _requests.removeWhere((r) {
+      if (r.topic != topic) return false;
+      if (_busy && identical(r, head)) return false;
+      dropped.add(r);
+      return true;
+    });
+    if (dropped.isEmpty) return;
+    for (final r in dropped) {
+      _completeLocal(
+        r,
+        JsonRpcResponse(id: r.id, error: const JsonRpcError(code: 4001, message: 'User rejected the request')),
+      );
+    }
+    _notify();
+  }
+
+  /// คำขอเซ็น/ส่งธุรกรรมจากหน้าเว็บในเบราว์เซอร์ → ผล (ลายเซ็น / tx hash) หลังผู้ใช้ยืนยันบนการ์ด
+  /// throws [EvmRequestError] เมื่อปฏิเสธ / ผิดรูป / กระเป๋าไม่ตรง (รหัสเดียวกับที่ WalletConnect ตอบ)
+  /// ★ ไม่เรียก [onRequestReceived] — เบราว์เซอร์เปิดการ์ดเอง (กันหน้าแรก push ซ้อน)
+  Future<String> submitLocalRequest({
+    required String origin,
+    required int id,
+    required String method,
+    required dynamic params,
+    required int chainId,
+  }) {
+    final topic = localTopicFor(origin);
+    if (!_localSessions.containsKey(topic) || _walletProvider == null) {
+      return Future.error(const EvmRequestError(4100, 'Unauthorized'));
+    }
+    final caipChain = 'eip155:$chainId';
+    final intake = WcRequestRules.decideIntake(
+      method: method,
+      params: params,
+      supportedChainIds: _supportedChainIds,
+      activeAddress: _walletProvider?.address,
+      chainId: caipChain,
+      checkSession: true,
+      sessionAccounts: _sessionAccounts(topic),
+    );
+    switch (intake) {
+      case WcAutoReject(:final code, :final message):
+        return Future.error(EvmRequestError(code, message));
+      case WcAutoOk():
+        // สลับ/เพิ่มเชน เบราว์เซอร์ตอบเอง — มาถึงตรงนี้ = เมธอดผิดทาง
+        return Future.error(const EvmRequestError(4200, 'Unsupported method'));
+      case WcAskUser():
+        break;
+    }
+    if (_requests.length >= _maxQueuedRequests) {
+      return Future.error(const EvmRequestError(-32005, 'Too many pending requests'));
+    }
+    final event = SessionRequestEvent(id, topic, method, caipChain, params, TransportType.relay);
+    final waiter = Completer<String>();
+    _localWaiters[event] = waiter;
+    _feeQuotes.remove(id);
+    _requests.add(event);
+    _ensureTpixDexConfig(caipChain);
+    _notify();
+    return waiter.future;
+  }
+
+  void _completeLocal(SessionRequestEvent event, JsonRpcResponse response) {
+    final waiter = _localWaiters[event];
+    if (waiter == null || waiter.isCompleted) return;
+    final error = response.error;
+    if (error != null) {
+      waiter.completeError(EvmRequestError(error.code ?? -32603, error.message ?? 'Internal error'));
+    } else {
+      waiter.complete('${response.result}');
     }
   }
+
+  /// คำขอที่ผู้ใช้ยืนยัน → ลายเซ็น / tx hash (ตัวเดียวกับเบราว์เซอร์ในแอป — [EvmRequestExecutor])
+  Future<String> _execute(SessionRequestEvent request, WalletProvider wallet) => EvmRequestExecutor.execute(
+        method: request.method,
+        params: request.params,
+        chainId: request.chainId,
+        wallet: wallet,
+      );
 
   /// error ที่ส่งกลับให้เว็บ — ไม่ส่ง toString() ดิบ (อาจมี URL ของ RPC / path ภายใน)
   static JsonRpcError _errorFor(Object e) {
-    if (e is _WcRequestError) return JsonRpcError(code: e.code, message: e.message);
-    // ข้อความของเราเอง (ไม่มีข้อมูลลับ) — บอกเว็บว่า typed data ผิดตรงไหน
-    if (e is Eip712Exception) return JsonRpcError(code: -32602, message: 'Invalid typed data: ${e.message}');
-    if (e is WalletChangedException) {
-      return const JsonRpcError(code: WcRequestRules.walletChangedCode, message: WcRequestRules.walletChangedMessage);
-    }
-    if (e is InsufficientGasException) {
-      return const JsonRpcError(code: -32000, message: 'Insufficient balance for network fee');
-    }
-    if (e is RpcException) return JsonRpcError(code: -32000, message: _nodeMessage(e));
-    return const JsonRpcError(code: -32603, message: 'Internal error');
+    final error = EvmRequestExecutor.errorFor(e);
+    return JsonRpcError(code: error.code, message: error.message);
   }
 
   /// ข้อความที่ผู้ใช้เห็นในแอป — ห้ามมี Exception ดิบ
@@ -799,86 +905,16 @@ class WalletConnectService extends ChangeNotifier {
         return const WcNotice('send.insufficientBalance');
       }
       // ข้อความจากโหนด (เช่น execution reverted) — ไม่มี URL/ข้อมูลลับ แสดงต่อท้ายได้
-      return WcNotice('wc.requestFailed', const {}, _nodeMessage(e));
+      return WcNotice('wc.requestFailed', const {}, EvmRequestExecutor.nodeMessage(e));
     }
     return const WcNotice('wc.requestFailed');
-  }
-
-  static String _nodeMessage(RpcException e) {
-    final clean = e.message.replaceAll(RegExp(r'https?://\S+'), '[server]');
-    return clean.length > 120 ? '${clean.substring(0, 120)}…' : clean;
-  }
-
-  // ================================================================
-  //  Method Handlers
-  // ================================================================
-
-  /// eth_sendTransaction: params = [{ from, to, value, data | input, gas }]
-  /// ราคาแก๊สใช้ของโหนดเสมอ — ไม่ใช้ gasPrice ที่เว็บส่งมา (เว็บตั้งราคาสูงลิ่วเผาเงินผู้ใช้ได้
-  /// และค่าธรรมเนียมบนการ์ดคิดจากราคาของโหนด) · gas ของเว็บใช้เฉพาะที่อยู่ในช่วงที่รับได้ ([WcTxParams])
-  Future<String> _handleSendTransaction(dynamic params, String chainId, WalletProvider wallet) async {
-    // อ่านด้วยตัวเดียวกับการ์ด — ส่งเฉพาะไบต์ที่ผู้ใช้เห็น
-    final tx = WcTxParams.parse(params);
-    if (tx == null) throw const _WcRequestError(-32602, 'Invalid params');
-
-    // Parse chain ID from WC namespace (eip155:4289 → 4289) — เชนที่แอปไม่รู้จัก ห้ามตกไปใช้ TPIX แทน
-    final chainIdNum = int.tryParse(chainId.split(':').last);
-    if (chainIdNum == null || !_supportedChainIds.contains(chainIdNum)) {
-      throw const _WcRequestError(4901, 'Chain not supported');
-    }
-    final chain = ChainConfig.byId(chainIdNum);
-    // ประวัติ: โอนโทเค็นที่รู้จัก = "ส่ง 25 USDT ให้ผู้รับ" ไม่ใช่ "ส่ง 0 BNB ให้สัญญา"
-    // (approve / อื่น ๆ บันทึกมูลค่า 0 ตามเดิม — หน้าประวัติขึ้นว่า "เรียกสัญญา")
-    final history = TxDecoder.decode(
-      chainId: chainIdNum,
-      to: tx.to,
-      value: tx.value,
-      data: tx.data,
-      signer: wallet.address,
-      userTokens: wallet.tokens,
-    ).historyRow;
-
-    return wallet.sendEvmTransaction(
-      rpcUrl: chain.rpcUrl,
-      chainId: chainIdNum,
-      toAddress: tx.to,
-      value: tx.value,
-      data: tx.data.isEmpty ? null : tx.data,
-      maxGas: tx.gas,
-      // เชนไม่มีค่าแก๊ส = 0 · เชนอื่น null = ราคาของโหนดตอนส่ง
-      gasPrice: chain.isGasless ? BigInt.zero : null,
-      // เว็บระบุ from มา = ต้องเป็นใบนี้ตอนเซ็นจริง (สลับกระเป๋าระหว่างส่ง → WalletChangedException)
-      expectedFrom: tx.from,
-      historyAs: history,
-    );
-  }
-
-  /// eth_signTypedData(_v4): params = [address, typedData] (บางเว็บสลับ) → ลายเซ็น EIP-712 จริง
-  /// ★ คำนวณ digest จาก JSON ตัวเดียวกับที่การ์ดโชว์ ([WcTypedDataParams.json])
-  /// typed data ผิดรูป / chainId ใน domain ไม่ตรงกับเชนของคำขอ = -32602 ไม่เซ็น
-  Future<String> _handleSignTypedData(dynamic params, String chainId, WalletProvider wallet) async {
-    final parsed = WcTypedDataParams.parse(params);
-    // ต้องระบุกระเป๋าผู้เซ็น (มาตรฐาน [address, typedData]) — ไม่ระบุ = ไม่รู้ว่าเว็บตั้งใจให้ใบไหนเซ็น
-    if (parsed.address == null) throw const _WcRequestError(-32602, 'Invalid params: signer address required');
-    final digest = typedDataDigestFor(parsed.json, chainId);
-    // ผูกกับกระเป๋าที่เว็บขอ เหมือน personal_sign — สลับกระเป๋าระหว่างนั้น = ไม่เซ็น
-    return wallet.signTypedDataDigest(digest, expectedAddress: parsed.address!);
   }
 
   /// digest ของ EIP-712 สำหรับคำขอบนเชน [chainId] ("eip155:56")
   /// ใช้ไม่ได้ = [Eip712Exception] (ตอบเว็บเป็น -32602 ใน [_errorFor])
   @visibleForTesting
-  static Uint8List typedDataDigestFor(String json, String chainId) {
-    final typed = Eip712TypedData.parse(json);
-    final domainChain = typed.domainChainId;
-    if (domainChain != null) {
-      final requestChain = int.tryParse(chainId.split(':').last);
-      if (requestChain == null || domainChain != BigInt.from(requestChain)) {
-        throw const Eip712Exception('domain.chainId does not match the chain of this request');
-      }
-    }
-    return typed.digest;
-  }
+  static Uint8List typedDataDigestFor(String json, String chainId) =>
+      EvmRequestExecutor.typedDataDigestFor(json, chainId);
 
   // ================================================================
   //  Session Management
@@ -1001,6 +1037,12 @@ class WalletConnectService extends ChangeNotifier {
   WcOrigin? get pendingRequestOrigin {
     final request = pendingRequest;
     if (request == null) return null;
+    final local = _localSessions[request.topic];
+    if (local != null) {
+      // origin มาจาก WebView เอง (เฟรมหลักของหน้าที่เปิดอยู่) — เว็บปลอมตัวไม่ได้ = ยืนยันแล้ว
+      final host = Uri.tryParse(local.origin)?.host ?? '';
+      return WcOrigin(WcOriginLevel.verified, host: host, claimedHost: host);
+    }
     final peer = peerOf(request.topic);
     if (peer == null) return null;
     return WcOrigin.check(_requestVerify[request], peer.url);
@@ -1028,6 +1070,16 @@ class WalletConnectService extends ChangeNotifier {
 
   /// เว็บเจ้าของคำขอ (ชื่อ / ที่อยู่) — null = ไม่รู้จัก session นั้น
   PairingMetadata? peerOf(String topic) {
+    final local = _localSessions[topic];
+    if (local != null) {
+      final host = Uri.tryParse(local.origin)?.host ?? local.origin;
+      return PairingMetadata(
+        name: local.title.isEmpty ? host : local.title,
+        description: '',
+        url: local.origin,
+        icons: [if (local.icon != null) local.icon!],
+      );
+    }
     try {
       return _walletKit?.sessions.get(topic)?.peer.metadata;
     } catch (_) {
@@ -1068,6 +1120,17 @@ class WalletConnectService extends ChangeNotifier {
   }
 }
 
+/// หน้าเว็บในเบราว์เซอร์ของแอปที่ขอเซ็นได้ — [origin] จาก WebView ("https://tpix.online")
+/// [accounts] = ที่อยู่ที่ผู้ใช้อนุญาตให้เว็บนี้ (อ่านสดทุกครั้ง — ถอนสิทธิ์แล้วเซ็นไม่ได้ทันที)
+class WcLocalSession {
+  final String origin;
+  final String title;
+  final String? icon;
+  final List<String> Function() accounts;
+
+  const WcLocalSession({required this.origin, required this.accounts, this.title = '', this.icon});
+}
+
 /// ข้อความถึงผู้ใช้บนหน้าเชื่อมต่อ — [key] ของ LocaleProvider + ค่าแทนที่ {ชื่อ}
 /// [detail] = ข้อความสั้นจากโหนด (ต่อท้าย ไม่ต้องแปล) — ห้ามใส่ toString() ของ Exception
 @immutable
@@ -1086,11 +1149,4 @@ class WalletConnectPairException implements Exception {
 
   @override
   String toString() => 'WalletConnectPairException($reason)';
-}
-
-/// คำขอผิดรูป / เมธอดไม่รองรับ — ส่งรหัสนี้กลับให้เว็บตรง ๆ
-class _WcRequestError implements Exception {
-  final int code;
-  final String message;
-  const _WcRequestError(this.code, this.message);
 }

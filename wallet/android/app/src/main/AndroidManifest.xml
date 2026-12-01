@@ -98,6 +98,19 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="ethereum"/>
             </intent-filter>
+            <!--
+                เบราว์เซอร์ dApp ในแอป: ผู้ใช้ตั้งกระเป๋าเป็นเบราว์เซอร์หลักได้ (ตั้งค่า → เบราว์เซอร์หลัก)
+                ลิงก์เว็บจากแอปอื่นเข้าทางเดียวกับลิงก์อื่น (app_links → HomeScreen._handleDeepLink)
+                = ต้องปลดล็อกกระเป๋าก่อนเสมอ แล้วเปิดในเบราว์เซอร์ของแอป (DappBrowserScreen)
+                ไม่ใส่ host = รับทุกเว็บ (เงื่อนไขของ Android ที่จะนับว่าเป็นเบราว์เซอร์)
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="http"/>
+                <data android:scheme="https"/>
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
