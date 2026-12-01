@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/themes/tokens.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -98,30 +100,81 @@ class UpdateService {
     void Function(int received, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
+    var screenHeld = false;
     try {
       final dir = await getTemporaryDirectory();
       final filePath = '${dir.path}/${apkFileName(version)}';
+      final file = File(filePath);
 
       // Clean up old APKs
-      final oldFile = File(filePath);
-      if (oldFile.existsSync()) {
-        oldFile.deleteSync();
+      if (file.existsSync()) file.deleteSync();
+
+      // จอดับระหว่างโหลด = แอปลงพื้นหลัง แล้วการโหลดค้างจนพัง — ให้จอติดไว้จนโหลดเสร็จ
+      await _keepScreenOn(true);
+      screenHeld = true;
+
+      // เน็ตสะดุดกลางทาง: โหลดต่อจากไบต์ที่ได้แล้ว (Range) แทนการเริ่มใหม่ทั้งไฟล์
+      // ทุกรอบยิงลิงก์ของ tpix.online ใหม่ → ได้ลิงก์ GitHub ที่เซ็นใหม่ (ลิงก์เดิมหมดอายุใน 30 นาที)
+      // ต่อได้เฉพาะเมื่อรู้ขนาดไฟล์จากเซิร์ฟเวอร์ ไม่งั้นแยกไม่ออกว่าไฟล์ครบหรือยัง
+      final canResume = expectedSize != null && expectedSize > 0;
+      for (var attempt = 1;; attempt++) {
+        var have = file.existsSync() ? file.lengthSync() : 0;
+        if (have > 0 && (!canResume || have > expectedSize)) {
+          file.deleteSync();
+          have = 0;
+        }
+        if (canResume && have == expectedSize) break;
+        // ครบรอบแล้วไฟล์ยังไม่ครบ — หยุด ให้ด่านตรวจขนาดข้างล่างตัดสิน
+        if (attempt > _downloadAttempts) break;
+
+        final resuming = have > 0;
+        try {
+          await Dio().download(
+            downloadUrl,
+            filePath,
+            onReceiveProgress: onProgress == null
+                ? null
+                : (r, t) => onProgress(have + r,
+                    canResume ? expectedSize : (t > 0 ? have + t : t)),
+            cancelToken: cancelToken,
+            deleteOnError: false,
+            fileAccessMode:
+                resuming ? FileAccessMode.append : FileAccessMode.write,
+            options: Options(
+              // ไม่มีข้อมูลเข้ามา 60 วินาที = ค้าง → ตัดแล้วต่อจากไบต์เดิม
+              receiveTimeout: const Duration(seconds: 60),
+              headers: {
+                'Accept': 'application/octet-stream',
+                if (resuming) 'Range': 'bytes=$have-',
+              },
+              // ตอนต่อไฟล์ต้องได้ 206 เท่านั้น — 200 คือส่งทั้งไฟล์มาใหม่ ต่อท้ายแล้วไฟล์จะพัง
+              validateStatus: (s) =>
+                  resuming ? s == 206 : s != null && s >= 200 && s < 300,
+            ),
+          );
+          if (!canResume) break;
+        } on DioException catch (e) {
+          if (e.type == DioExceptionType.cancel) rethrow;
+          if (attempt >= _downloadAttempts) rethrow;
+          // เซิร์ฟเวอร์ไม่ยอมส่งต่อจากกลางไฟล์ → เริ่มใหม่ทั้งไฟล์ในรอบหน้า
+          if (resuming &&
+              e.type == DioExceptionType.badResponse &&
+              file.existsSync()) {
+            file.deleteSync();
+          }
+          debugPrint('APK download attempt $attempt failed: ${e.type.name}');
+          // พักก่อนลองใหม่ แต่ตื่นทันทีที่ผู้ใช้กดยกเลิก — ไม่งั้นรอบที่ยกเลิกแล้วยังหลับอยู่
+          // แล้วตื่นมาปิด "จอติดค้าง" ทับการโหลดรอบใหม่ที่ผู้ใช้กดเริ่มไประหว่างนั้น
+          final pause = Future<void>.delayed(Duration(seconds: 2 * attempt));
+          await (cancelToken == null
+              ? pause
+              : Future.any<void>([pause, cancelToken.whenCancel.then((_) {})]));
+          final cancelled = cancelToken?.cancelError;
+          if (cancelled != null) throw cancelled;
+        }
       }
 
-      // Download APK with progress
-      await Dio().download(
-        downloadUrl,
-        filePath,
-        onReceiveProgress: onProgress,
-        cancelToken: cancelToken,
-        options: Options(
-          receiveTimeout: const Duration(minutes: 5),
-          headers: {'Accept': 'application/octet-stream'},
-        ),
-      );
-
       // Verify file exists and has content
-      final file = File(filePath);
       if (!file.existsSync() || file.lengthSync() < 1024) {
         return false;
       }
@@ -133,6 +186,12 @@ class UpdateService {
         return false;
       }
 
+      // โหลดเสร็จ ปล่อยจอได้ — ส่วนหน้าติดตั้ง Android ไม่ยอมให้แอปที่อยู่พื้นหลังเปิดขึ้นมา
+      // (ผู้ใช้กดปิดจอเองระหว่างโหลด) จึงรอให้กลับเข้าแอปก่อน ไม่งั้นหน้าติดตั้งไม่ขึ้นแล้วเงียบหายไป
+      await _keepScreenOn(false);
+      screenHeld = false;
+      await untilForeground();
+
       // Trigger Android package installer
       final result = await OpenFilex.open(filePath);
       return result.type == ResultType.done;
@@ -142,6 +201,40 @@ class UpdateService {
       }
       debugPrint('Download/install failed: ${e.runtimeType}');
       return false;
+    } finally {
+      if (screenHeld) await _keepScreenOn(false);
+    }
+  }
+
+  /// จำนวนรอบที่ลองโหลดต่อเมื่อเน็ตสะดุด (รวมรอบแรก)
+  static const int _downloadAttempts = 5;
+
+  static const MethodChannel _screenChannel =
+      MethodChannel('tpix_wallet/keep_screen');
+
+  Future<void> _keepScreenOn(bool on) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _screenChannel.invokeMethod<void>('setOn', {'on': on});
+    } catch (e) {
+      // โหลดต่อได้ แค่จออาจดับเอง
+      debugPrint('keepScreenOn failed: ${e.runtimeType}');
+    }
+  }
+
+  /// รอจนแอปกลับมาอยู่หน้าจอ (คืนทันทีถ้าอยู่หน้าจออยู่แล้ว)
+  @visibleForTesting
+  static Future<void> untilForeground() async {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) return;
+    final back = Completer<void>();
+    final listener = AppLifecycleListener(onResume: () {
+      if (!back.isCompleted) back.complete();
+    });
+    try {
+      await back.future;
+    } finally {
+      listener.dispose();
     }
   }
 
@@ -193,6 +286,7 @@ class _UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<_UpdateDialog> {
   bool _downloading = false;
+  bool _failed = false;
   double _progress = 0;
   String _statusText = '';
   CancelToken? _cancelToken;
@@ -214,8 +308,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 
     setState(() {
       _downloading = true;
+      _failed = false;
       _progress = 0;
-      _statusText = 'Downloading...';
+      _statusText = context.read<LocaleProvider>().t('update.downloading');
     });
 
     _cancelToken = CancelToken();
@@ -244,8 +339,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       if (success) {
         Navigator.pop(context);
       } else {
-        // Download succeeded but install failed — fallback
-        await _fallbackToBrowser();
+        _showFailed();
       }
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
@@ -257,10 +351,21 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         }
         return;
       }
-      if (mounted) await _fallbackToBrowser();
+      _showFailed();
     } catch (_) {
-      if (mounted) await _fallbackToBrowser();
+      _showFailed();
     }
+  }
+
+  /// โหลดพลาด: ค้างหน้าต่างไว้ให้เลือกลองใหม่หรือไปหน้าเว็บ
+  /// เดิมเด้งไปเบราว์เซอร์แล้วปิดหน้าต่างเอง ผู้ใช้เห็นแค่ว่าการอัปเดต "หายไป"
+  void _showFailed() {
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _failed = true;
+      _statusText = '';
+    });
   }
 
   Future<void> _fallbackToBrowser() async {
@@ -390,9 +495,18 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                           color: Color(0xFF00BCD4), fontSize: 11)),
               ],
             ),
+            const SizedBox(height: TpixGap.xs),
+            Text(l.t('update.keep_open'),
+                style: const TextStyle(color: Colors.white54, fontSize: 11)),
           ],
 
-          if (!_downloading) ...[
+          if (_failed && !_downloading) ...[
+            const SizedBox(height: TpixGap.lg),
+            Text(l.t('update.failed'),
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+          ],
+
+          if (!_downloading && !_failed) ...[
             const SizedBox(height: TpixGap.lg),
             Container(
               padding: const EdgeInsets.all(10),
@@ -442,14 +556,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           )
         else ...[
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child:
-                Text(l.t('common.later'), style: const TextStyle(color: Colors.grey)),
+            onPressed: _failed ? _fallbackToBrowser : () => Navigator.pop(context),
+            child: Text(l.t(_failed ? 'update.open_web' : 'common.later'),
+                style: const TextStyle(color: Colors.grey)),
           ),
           ElevatedButton.icon(
-            icon:
-                const Icon(Icons.download, color: Colors.white, size: 18),
-            label: Text(l.t('common.download'),
+            icon: Icon(_failed ? Icons.refresh : Icons.download,
+                color: Colors.white, size: 18),
+            label: Text(l.t(_failed ? 'update.retry' : 'common.download'),
                 style: const TextStyle(color: Colors.white)),
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF00BCD4),

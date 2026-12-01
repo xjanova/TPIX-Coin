@@ -117,5 +117,25 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // อัปเดตแอป: ให้จอติดค้างระหว่างโหลด APK — จอดับเอง = แอปลงพื้นหลัง แล้วการโหลดค้าง
+        // ฝั่ง Dart: lib/services/update_service.dart
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tpix_wallet/keep_screen")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setOn" -> {
+                        val on = call.argument<Boolean>("on") == true
+                        runOnUiThread {
+                            if (on) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 }
