@@ -1,0 +1,54 @@
+# TPIX Wallet — PR check
+# คอมไพล์แอปจริง (Dart + Kotlin + ปลั๊กอิน) ก่อน merge — build-apk.yml รันหลังเข้า main เท่านั้น
+# เดิม PR ของ wallet ไม่มีด่านใดเลย: โค้ดเนทีฟที่คอมไพล์ไม่ผ่านไปพังตอนปล่อยรุ่นบน main
+# ไม่บัมพ์เวอร์ชัน ไม่ปล่อย release ไม่แตะ main
+
+name: Wallet PR check
+
+on:
+  pull_request:
+    paths:
+      - 'wallet/**'
+      - '.github/workflows/wallet-pr-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wallet-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: wallet
+
+jobs:
+  check:
+    name: Analyze + debug build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # ล้มเฉพาะ error — คำเตือนเก่าที่ค้างอยู่ในโค้ดไม่ทำให้ PR แดง
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
+
+      # arm64 อย่างเดียว: คอมไพล์ Dart + Kotlin ครบเหมือนกัน และเร็วกว่า
+      # (debug ทุก ABI เคยล้มเพราะไฟล์ libsqlite3.arm ที่ hook ของ sqlite3 ดาวน์โหลดมา hash ไม่ตรง)
+      - name: Build debug APK
+        run: flutter build apk --debug --target-platform android-arm64

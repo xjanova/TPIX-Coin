@@ -176,6 +176,13 @@ extension _ObsidianHome on _HomeScreenState {
           ),
         ),
         const SizedBox(width: 12),
+        // เบราว์เซอร์ dApp — เปิดเว็บ TPIX แล้วใช้กระเป๋านี้ได้ทันที
+        _obsHeaderTile(
+          glyph: const BrowserGlyph(size: 32),
+          label: l.t('obs.browser.title'),
+          onTap: () => _obsOpen(const DappBrowserScreen()),
+        ),
+        const SizedBox(width: 10),
         _obsHeaderTile(
           asset: ObsidianIcons.link,
           label: l.t('obs.connectDapp'),
@@ -249,8 +256,10 @@ extension _ObsidianHome on _HomeScreenState {
   }
 
   /// ปุ่มกระจก 46x46 มน 16 ที่หัวหน้า (ไอคอน 3D 30px)
+  /// [glyph] = ไอคอนที่วาดด้วยโค้ดแทนรูป 3D (เช่น ลูกโลกของเบราว์เซอร์)
   Widget _obsHeaderTile({
-    required String asset,
+    String? asset,
+    Widget? glyph,
     required String label,
     required VoidCallback onTap,
     bool dot = false,
@@ -266,7 +275,7 @@ extension _ObsidianHome on _HomeScreenState {
         clipBehavior: Clip.none,
         children: [
           const SizedBox.expand(),
-          Center(child: Icon3D(asset, size: 30)),
+          Center(child: glyph ?? Icon3D(asset!, size: 30)),
           if (dot)
             Positioned(
               top: 9,
@@ -894,8 +903,11 @@ extension _ObsidianHome on _HomeScreenState {
                   onTap: () => _showChainInfo(wallet)),
               _obsLinkRow(ObsidianIcons.node, l.t('mn.title'), 'TPIX Chain', st,
                   onTap: () => _obsOpen(const MasterNodeScreen())),
-              _obsLinkRow(ObsidianIcons.chart, 'TPIX TRADE', 'tpix.online', st, url: 'https://tpix.online'),
-              _obsLinkRow(ObsidianIcons.link, 'Explorer', 'explorer.tpix.online', st, url: TpixChain.explorerUrl),
+              // เว็บของ TPIX เปิดในเบราว์เซอร์ของกระเป๋า — เชื่อมกระเป๋าได้ทันที (ไม่ต้องเด้งออกไปแล้วสแกน)
+              _obsLinkRow(ObsidianIcons.chart, 'TPIX TRADE', 'tpix.online', st,
+                  onTap: () => _obsOpen(DappBrowserScreen(initialUrl: Uri.parse('https://tpix.online')))),
+              _obsLinkRow(ObsidianIcons.link, 'Explorer', 'explorer.tpix.online', st,
+                  onTap: () => _obsOpen(DappBrowserScreen(initialUrl: Uri.parse(TpixChain.explorerUrl)))),
               _obsLinkRow(ObsidianIcons.info, 'Whitepaper', 'tpix.online/whitepaper', st,
                   url: 'https://tpix.online/whitepaper'),
               _obsLinkRow(ObsidianIcons.settings, l.t('settings.title'), null, st,

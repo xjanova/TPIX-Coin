@@ -148,6 +148,39 @@ extension _ObsidianSettings on _SettingsScreenState {
                   ),
                 ),
                 ObsidianListRow(
+                  leading: const BrowserGlyph(size: 32),
+                  title: l.t('obs.set.browser'),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DappBrowserScreen()),
+                  ),
+                ),
+                // Android เท่านั้น (iOS ต้องได้สิทธิ์พิเศษจาก Apple ก่อนจึงเป็นเบราว์เซอร์หลักได้)
+                if (DefaultBrowser.supported)
+                  ValueListenableBuilder<bool?>(
+                    valueListenable: DefaultBrowser.state,
+                    builder: (context, isDefault, _) => ObsidianListRow(
+                      leading: const SizedBox.square(
+                        dimension: 32,
+                        child: Center(
+                          child: Icon(Icons.open_in_browser_rounded, size: 24, color: ObsidianColors.chrome),
+                        ),
+                      ),
+                      title: l.t('obs.browser.setDefault'),
+                      trailing: isDefault == true ? ObsidianBadge(l.t('obs.browser.inUse')) : null,
+                      chevron: isDefault != true,
+                      onTap: isDefault == true
+                          ? null
+                          : () async {
+                              final messenger = ScaffoldMessenger.of(context);
+                              final ok = await DefaultBrowser.request();
+                              if (!ok) {
+                                messenger.showSnackBar(SnackBar(content: Text(l.t('obs.browser.defaultFailed'))));
+                              }
+                            },
+                    ),
+                  ),
+                ObsidianListRow(
                   icon: ObsidianIcons.network,
                   title: l.t('obs.set.network'),
                   value: 'Chain ID ${TpixChain.chainId}',

@@ -19,6 +19,9 @@ import 'backup_screen.dart';
 import 'pin_screen.dart';
 import 'onboarding_screen.dart';
 import 'dapp_connect_screen.dart';
+import 'dapp_browser_screen.dart';
+import '../services/dapp_browser/default_browser.dart';
+import '../widgets/obsidian/browser_glyph.dart';
 import 'sign_history_screen.dart';
 import '../widgets/bug_report_sheet.dart';
 import '../services/walletconnect_service.dart';
@@ -66,6 +69,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _loadVersion();
+    // แถว "ตั้งเป็นเบราว์เซอร์หลัก" — ป้าย "ใช้อยู่" ตามสถานะจริงของเครื่อง
+    if (DefaultBrowser.supported) DefaultBrowser.refresh();
   }
 
   @override

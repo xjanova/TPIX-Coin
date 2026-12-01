@@ -31,6 +31,9 @@ import 'masternode_screen.dart';
 import 'swap_screen.dart';
 import 'bridge_screen.dart';
 import 'dapp_connect_screen.dart';
+import 'dapp_browser_screen.dart';
+import '../services/dapp_browser/browser_url.dart';
+import '../widgets/obsidian/browser_glyph.dart';
 import 'obsidian_tabs.dart';
 import '../services/walletconnect_service.dart';
 import '../services/wc_deep_link.dart';
@@ -150,6 +153,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     Navigator.push(context, route);
   }
 
+  /// เปิดเว็บในเบราว์เซอร์ dApp — เปิดอยู่แล้ว = โหลดในหน้าเดิม (ไม่ซ้อนหน้า)
+  void _openBrowser(Uri url) {
+    if (!mounted) return;
+    if (DappBrowserScreen.openInExisting(url)) return;
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => DappBrowserScreen(initialUrl: url)));
+  }
+
   /// ลิงก์ WalletConnect เดิมซ้ำภายใน 5 วิ (ทาง getInitialLink + stream ตอนเปิดแอปเย็น) → ข้าม
   bool _isRepeatedWcLink(String link) {
     final now = DateTime.now();
@@ -235,6 +245,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       _lastPayLink = uriStr;
       _lastPayLinkAt = now;
       _openPaymentUri(uriStr);
+      return;
+    }
+
+    // ลิงก์เว็บจากแอปอื่น (กระเป๋าเป็นเบราว์เซอร์หลัก) · tpixwallet://browser?url=… · tpixwallet://dapp/<เว็บ>
+    // → เปิดในเบราว์เซอร์ dApp ของแอป (มาถึงตรงนี้ = ปลดล็อกแล้ว) · https เท่านั้น
+    final webLink = BrowserUrl.fromExternal(uri);
+    if (webLink != null) {
+      _openBrowser(webLink);
       return;
     }
 

@@ -34,7 +34,10 @@ class DAppConnectScreen extends StatefulWidget {
   /// If provided, auto-pair with this WC URI (from deep link or direct input).
   final String? initialUri;
 
-  const DAppConnectScreen({super.key, this.initialUri});
+  /// เปิดจากเบราว์เซอร์ในแอป: ตอบคำขอครบ (ไม่มีอะไรค้าง / ไม่มีข้อความให้อ่าน) = ปิดกลับไปหน้าเว็บเอง
+  final bool closeWhenAnswered;
+
+  const DAppConnectScreen({super.key, this.initialUri, this.closeWhenAnswered = false});
 
   /// มีหน้านี้เปิดค้างอยู่ไหม (ทุกทางเข้า: หน้าแรก / ตั้งค่า / ลิงก์)
   static bool get isOpen => _DAppConnectScreenState._live.isNotEmpty;
@@ -96,10 +99,25 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
     if (widget.initialUri != null) {
       _pairWithUri(widget.initialUri!);
     }
+    if (widget.closeWhenAnswered) _wc.addListener(_closeIfAnswered);
+  }
+
+  bool _closing = false;
+
+  /// ไม่ปิดระหว่างรอ PIN / กำลังส่ง / มีข้อความผิดพลาดให้ผู้ใช้อ่าน
+  void _closeIfAnswered() {
+    if (!mounted || _closing) return;
+    final wc = _wc;
+    if (wc.hasPendingRequest || wc.hasPendingProposal || wc.busy || wc.notice != null || _action != null) return;
+    _closing = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).maybePop();
+    });
   }
 
   @override
   void dispose() {
+    if (widget.closeWhenAnswered) _wc.removeListener(_closeIfAnswered);
     _live.remove(this);
     // ข้อความค้างจากรอบนี้ไม่ต้องโผล่ตอนเปิดหน้าครั้งหน้า (ไม่แจ้ง listener — ต้นไม้กำลังถูกรื้อ)
     if (_live.isEmpty) _wc.clearNotice(notify: false);
@@ -163,6 +181,7 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
       await task();
     } finally {
       if (mounted) setState(() => _action = null);
+      if (widget.closeWhenAnswered) _closeIfAnswered();
     }
   }
 

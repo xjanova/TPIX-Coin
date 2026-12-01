@@ -21,6 +21,8 @@ dependencies:
   # WalletConnect v2 (Reown)
   reown_walletkit: ^1.1.0
   app_links: ^6.3.2
+  # เบราว์เซอร์ dApp ในแอป — ฉีด provider ตั้งแต่ document-start + WebMessageListener (origin ที่ WebView รับรอง)
+  flutter_inappwebview: ^6.1.5
 
   # Security
   flutter_secure_storage: ^9.2.4
