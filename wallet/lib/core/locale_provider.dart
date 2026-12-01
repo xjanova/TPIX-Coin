@@ -933,6 +933,11 @@ class LocaleProvider extends ChangeNotifier {
       'update.from_browser': 'ดาวน์โหลดจาก tpix.online',
       'update.check_button': 'ตรวจสอบอัปเดต',
       'update.check_desc': 'ตรวจหาเวอร์ชันใหม่',
+      'update.downloading': 'กำลังดาวน์โหลด...',
+      'update.keep_open': 'เปิดแอปไว้จนโหลดเสร็จ — จอจะไม่ดับระหว่างนี้',
+      'update.failed': 'ดาวน์โหลดไม่สำเร็จ ลองอีกครั้ง หรือเปิดหน้าดาวน์โหลดบนเว็บ',
+      'update.open_web': 'เปิดหน้าเว็บ',
+      'update.retry': 'ลองอีกครั้ง',
 
       // Common
       'common.later': 'ภายหลัง',
@@ -2079,6 +2084,11 @@ class LocaleProvider extends ChangeNotifier {
       'update.from_browser': 'Download from tpix.online',
       'update.check_button': 'Check for Update',
       'update.check_desc': 'Check for new version',
+      'update.downloading': 'Downloading...',
+      'update.keep_open': 'Keep the app open until it finishes — the screen stays on meanwhile',
+      'update.failed': 'Download failed. Try again, or open the download page on the web',
+      'update.open_web': 'Open web page',
+      'update.retry': 'Retry',
 
       // Common
       'common.later': 'Later',
