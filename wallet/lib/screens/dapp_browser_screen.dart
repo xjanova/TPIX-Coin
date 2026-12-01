@@ -25,6 +25,7 @@ import 'package:tpix_wallet/core/locale_provider.dart';
 import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/screens/dapp_connect_screen.dart';
+import 'package:tpix_wallet/services/dapp_browser/browser_favorites.dart';
 import 'package:tpix_wallet/services/dapp_browser/browser_permissions.dart';
 import 'package:tpix_wallet/services/dapp_browser/browser_url.dart';
 import 'package:tpix_wallet/services/dapp_browser/dapp_bridge.dart';
@@ -121,6 +122,8 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
       if (!_addressFocus.hasFocus && _editing && mounted) setState(() => _editing = false);
     });
     unawaited(BrowserPermissions.instance.load());
+    BrowserFavorites.instance.addListener(_onFavoritesChanged);
+    unawaited(BrowserFavorites.instance.load());
     unawaited(_loadRecent());
     unawaited(_checkDefault());
     final first = widget.initialUrl;
@@ -135,6 +138,7 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
     _live.remove(this);
     WidgetsBinding.instance.removeObserver(this);
     _wallet.removeListener(_onWalletChanged);
+    BrowserFavorites.instance.removeListener(_onFavoritesChanged);
     final origin = _origin;
     if (origin != null) _wc.unregisterLocalSession(origin);
     _address.dispose();
@@ -383,6 +387,62 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
     } catch (_) {}
   }
 
+  // ════════════════════════════════════════════════════════════
+  //  เว็บโปรด
+  // ════════════════════════════════════════════════════════════
+
+  void _onFavoritesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool _favBusy = false;
+
+  /// ดาวบนแถบบน: ยังไม่บันทึก = บันทึก · บันทึกแล้ว = เอาออก (มี "เลิกทำ")
+  Future<void> _toggleFavorite(LocaleProvider l) async {
+    final url = _url;
+    if (_favBusy || _showHome || url == null) return;
+    _favBusy = true;
+    try {
+      final favs = BrowserFavorites.instance;
+      if (favs.contains(url)) {
+        final key = BrowserFavorites.normalize(url)!;
+        final index = favs.items.indexWhere((f) => f.url == key);
+        if (index >= 0) await _removeFavorite(l, favs.items[index], index);
+      } else {
+        final ok = await favs.add(url, _title.isNotEmpty ? _title : url.host);
+        if (!mounted) return;
+        _toast(ok
+            ? l.t('obs.browser.favAdded')
+            : url.scheme != 'https'
+                ? l.t('obs.browser.favHttpsOnly')
+                : l.t('obs.browser.favFull'));
+      }
+    } finally {
+      _favBusy = false;
+    }
+  }
+
+  Future<void> _removeFavorite(LocaleProvider l, BrowserFavorite fav, int index) async {
+    await BrowserFavorites.instance.remove(fav.url);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(l.t('obs.browser.favRemoved')),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: l.t('obs.browser.undo'),
+          onPressed: () => unawaited(BrowserFavorites.instance.restore(fav, index)),
+        ),
+      ));
+  }
+
+  /// กลับหน้ากระเป๋า — ปิดเบราว์เซอร์และหน้าที่ซ้อนอยู่ทั้งหมดจนถึงหน้าหลัก
+  void _backToWallet() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
   Future<void> _clearRecent() async {
     setState(() => _recent = const []);
     try {
@@ -551,7 +611,7 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(
         children: [
-          _iconButton(Icons.close_rounded, l.t('obs.browser.close'), () => Navigator.of(context).pop()),
+          _walletButton(l),
           const SizedBox(width: 8),
           Expanded(
             child: GestureDetector(
@@ -628,7 +688,15 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
+          _iconButton(
+            BrowserFavorites.instance.contains(url) && !_showHome ? Icons.star_rounded : Icons.star_outline_rounded,
+            BrowserFavorites.instance.contains(url) && !_showHome
+                ? l.t('obs.browser.favRemove')
+                : l.t('obs.browser.favAdd'),
+            _showHome || url == null ? null : () => unawaited(_toggleFavorite(l)),
+            color: BrowserFavorites.instance.contains(url) && !_showHome ? ObsidianColors.warning : null,
+          ),
           _iconButton(
             Icons.refresh_rounded,
             l.t('obs.browser.reload'),
@@ -643,6 +711,35 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
     _address.text = _showHome ? '' : (_url?.toString() ?? '');
     _address.selection = TextSelection(baseOffset: 0, extentOffset: _address.text.length);
     setState(() => _editing = true);
+  }
+
+  /// ปุ่ม "กลับกระเป๋า" มุมซ้ายบน — เห็นชัดกว่ากากบาท ใช้แทนการปิดเบราว์เซอร์
+  Widget _walletButton(LocaleProvider l) {
+    final st = ObsidianStyle.of(context);
+    return ObsidianPressable(
+      onTap: _backToWallet,
+      semanticLabel: l.t('obs.browser.backToWallet'),
+      child: Container(
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: ObsidianColors.violet.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ObsidianColors.violet.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon3D(ObsidianIcons.wallet, size: 24),
+            const SizedBox(width: 6),
+            Text(
+              l.t('nav.wallet'),
+              style: st.ui(fontSize: 13, fontWeight: FontWeight.w600, color: ObsidianColors.text),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _iconButton(IconData icon, String label, VoidCallback? onTap, {Color? color}) {
@@ -918,6 +1015,40 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
                 ),
             ],
           ),
+          const SizedBox(height: 20),
+          Text(
+            l.t('obs.browser.favorites'),
+            style: st.ui(fontSize: 16, fontWeight: FontWeight.w600, color: ObsidianColors.text),
+          ),
+          const SizedBox(height: 10),
+          if (BrowserFavorites.instance.items.isEmpty)
+            Text(
+              l.t('obs.browser.favEmpty'),
+              style: st.ui(fontSize: 12.5, color: ObsidianColors.textMuted, height: 1.5),
+            )
+          else
+            ObsidianListGroup(children: [
+              for (final (i, f) in BrowserFavorites.instance.items.indexed)
+                ObsidianListRow(
+                  leading: Icon(
+                    BrowserUrl.isOfficialUri(Uri.tryParse(f.url)) ? Icons.verified_rounded : Icons.star_rounded,
+                    size: 22,
+                    color: BrowserUrl.isOfficialUri(Uri.tryParse(f.url)) ? ObsidianColors.successSoft : ObsidianColors.warning,
+                  ),
+                  title: f.title.isNotEmpty ? f.title : (Uri.tryParse(f.url)?.host ?? f.url),
+                  subtitle: Uri.tryParse(f.url)?.host,
+                  trailing: IconButton(
+                    tooltip: l.t('obs.browser.favRemove'),
+                    icon: const Icon(Icons.close_rounded, size: 20, color: ObsidianColors.textMuted),
+                    onPressed: () => unawaited(_removeFavorite(l, f, i)),
+                  ),
+                  chevron: false,
+                  onTap: () {
+                    final u = Uri.tryParse(f.url);
+                    if (u != null) _load(u);
+                  },
+                ),
+            ]),
           if (_recent.isNotEmpty) ...[
             const SizedBox(height: 20),
             Text(

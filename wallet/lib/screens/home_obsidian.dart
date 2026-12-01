@@ -1112,7 +1112,7 @@ extension _ObsidianHome on _HomeScreenState {
   }
 
   // ════════════════════════════════════════════════════════════
-  //  แถบเมนูล่าง: หน้าหลัก · กิจกรรม · [สแกน] · กระเป๋า · ตั้งค่า
+  //  แถบเมนูล่าง: หน้าหลัก · กิจกรรม · [สแกน] · กระเป๋า · เบราว์เซอร์
   // ════════════════════════════════════════════════════════════
 
   Widget _buildObsidianNav(LocaleProvider l) {
@@ -1142,10 +1142,11 @@ extension _ObsidianHome on _HomeScreenState {
           label: l.t('nav.wallet'),
           onTap: () => WalletListSheet.show(context),
         ),
+        // เบราว์เซอร์ dApp (ตั้งค่ายังเข้าได้จากแถว "ตั้งค่า" ในหน้าหลัก)
         NotchedNavItem(
-          asset: ObsidianIcons.settings,
-          label: l.t('nav.settings'),
-          onTap: () => _obsOpen(const SettingsScreen()),
+          glyph: (size) => BrowserGlyph(size: size),
+          label: l.t('nav.browser'),
+          onTap: () => _obsOpen(const DappBrowserScreen()),
         ),
       ],
     );
