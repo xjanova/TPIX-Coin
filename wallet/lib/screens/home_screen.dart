@@ -345,6 +345,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _obsOpen(const TxHistoryScreen(), fade: true);
       case ObsidianTab.settings:
         _obsOpen(const SettingsScreen(), fade: true);
+      case ObsidianTab.browser:
+        _obsOpen(const DappBrowserScreen());
       case ObsidianTab.wallet:
         WalletListSheet.show(context);
       case ObsidianTab.scan:

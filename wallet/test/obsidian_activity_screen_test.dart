@@ -150,10 +150,10 @@ void main() {
     expect(find.byType(TxHistoryScreen), findsOneWidget);
     expect(result, 'none');
 
-    await tester.tap(find.descendant(of: find.byType(NotchedNavBar), matching: find.text(l.t('nav.settings'))));
+    await tester.tap(find.descendant(of: find.byType(NotchedNavBar), matching: find.text(l.t('nav.browser'))));
     await tester.pumpAndSettle();
     expect(find.byType(TxHistoryScreen), findsNothing);
-    expect(result, ObsidianTab.settings);
+    expect(result, ObsidianTab.browser);
   });
 
   testWidgets('ปุ่มสแกนบนหน้าแท็บ → คืน ObsidianTab.scan ให้หน้าแรกเปิดแผ่นสแกน', (tester) async {

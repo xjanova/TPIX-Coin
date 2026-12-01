@@ -14,10 +14,11 @@ import 'package:provider/provider.dart';
 
 import '../core/locale_provider.dart';
 import '../widgets/obsidian/obsidian.dart';
+import '../widgets/obsidian/browser_glyph.dart';
 import 'wallet_list_sheet.dart';
 
 /// แท็บของแถบเมนูล่าง (ลำดับไม่ใช่ index ของแถบ — ดู [ObsidianTabBar])
-enum ObsidianTab { home, activity, scan, wallet, settings }
+enum ObsidianTab { home, activity, scan, wallet, settings, browser }
 
 class ObsidianTabBar extends StatelessWidget {
   /// แท็บของหน้าที่แถบนี้อยู่
@@ -32,8 +33,8 @@ class ObsidianTabBar extends StatelessWidget {
         ObsidianTab.home => 0,
         ObsidianTab.activity => 1,
         ObsidianTab.wallet => 2,
-        ObsidianTab.settings => 3,
-        ObsidianTab.scan => -1,
+        ObsidianTab.browser => 3,
+        ObsidianTab.settings || ObsidianTab.scan => -1,
       };
 
   void _go(BuildContext context, ObsidianTab tab) {
@@ -73,10 +74,11 @@ class ObsidianTabBar extends StatelessWidget {
           label: l.t('nav.wallet'),
           onTap: () => _go(context, ObsidianTab.wallet),
         ),
+        // ช่องที่ 4 = เบราว์เซอร์ (ตรงกับแถบของหน้าแรก) — หน้าตั้งค่าไม่มีแท็บสว่างแล้ว
         NotchedNavItem(
-          asset: ObsidianIcons.settings,
-          label: l.t('nav.settings'),
-          onTap: () => _go(context, ObsidianTab.settings),
+          glyph: (size) => BrowserGlyph(size: size),
+          label: l.t('nav.browser'),
+          onTap: () => _go(context, ObsidianTab.browser),
         ),
       ],
     );

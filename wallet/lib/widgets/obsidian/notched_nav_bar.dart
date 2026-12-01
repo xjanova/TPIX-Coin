@@ -27,12 +27,16 @@ import 'obsidian_panel.dart';
 
 /// เมนูหนึ่งช่อง
 class NotchedNavItem {
-  /// ไอคอน 3D (ObsidianIcons.*)
+  /// ไอคอน 3D (ObsidianIcons.*) — ไม่ใช้เมื่อมี [glyph]
   final String asset;
+
+  /// ไอคอนที่วาดเอง (เช่น BrowserGlyph) — ขนาดตามช่อง (30 / 32 เมื่อเลือก)
+  final Widget Function(double size)? glyph;
   final String label;
   final VoidCallback onTap;
 
-  const NotchedNavItem({required this.asset, required this.label, required this.onTap});
+  const NotchedNavItem({this.asset = '', this.glyph, required this.label, required this.onTap})
+      : assert(asset != '' || glyph != null);
 }
 
 class NotchedNavBar extends StatefulWidget {
@@ -331,12 +335,21 @@ class _NavCell extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon3D(
-              item.asset,
-              size: active ? 32 : 30,
-              dimmed: !active,
-              shadows: active ? const [IconDropShadow.violetGlow] : const [],
-            ),
+            if (item.glyph != null)
+              // จาง/หม่นแบบเดียวกับ Icon3D ตอนไม่ได้เลือก — ไม่ให้ดูเหมือนแท็บที่เลือกอยู่
+              active
+                  ? item.glyph!(32)
+                  : Opacity(
+                      opacity: 0.55,
+                      child: ColorFiltered(colorFilter: Icon3D.desaturate, child: item.glyph!(30)),
+                    )
+            else
+              Icon3D(
+                item.asset,
+                size: active ? 32 : 30,
+                dimmed: !active,
+                shadows: active ? const [IconDropShadow.violetGlow] : const [],
+              ),
             const SizedBox(height: 2),
             Text(
               item.label,
