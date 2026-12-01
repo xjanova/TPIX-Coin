@@ -336,7 +336,13 @@ class _NavCell extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (item.glyph != null)
-              item.glyph!(active ? 32 : 30)
+              // จาง/หม่นแบบเดียวกับ Icon3D ตอนไม่ได้เลือก — ไม่ให้ดูเหมือนแท็บที่เลือกอยู่
+              active
+                  ? item.glyph!(32)
+                  : Opacity(
+                      opacity: 0.55,
+                      child: ColorFiltered(colorFilter: Icon3D.desaturate, child: item.glyph!(30)),
+                    )
             else
               Icon3D(
                 item.asset,

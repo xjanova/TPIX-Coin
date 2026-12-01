@@ -54,7 +54,8 @@ class Icon3D extends StatelessWidget {
   });
 
   /// CSS saturate(.4) — สัมประสิทธิ์ตามสเปก Filter Effects
-  static const _desaturate = ColorFilter.matrix(<double>[
+  /// ตัวกรองหม่นของสถานะไม่ได้เลือก — ไอคอนที่วาดเองในเมนูล่างใช้ตัวเดียวกัน
+  static const desaturate = ColorFilter.matrix(<double>[
     0.5278, 0.4290, 0.0432, 0, 0, //
     0.1278, 0.8290, 0.0432, 0, 0, //
     0.1278, 0.4290, 0.4432, 0, 0, //
@@ -110,7 +111,7 @@ class Icon3D extends StatelessWidget {
     if (dimmed) {
       icon = Opacity(
         opacity: 0.55,
-        child: ColorFiltered(colorFilter: _desaturate, child: icon),
+        child: ColorFiltered(colorFilter: desaturate, child: icon),
       );
     }
 
