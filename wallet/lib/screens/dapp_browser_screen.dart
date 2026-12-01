@@ -204,9 +204,10 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
     if (decoded is! Map) return;
     switch (decoded['type']) {
       case 'hello':
+        // session ผูกกับ URL ที่ WebView โหลดอยู่ (onLoadStart) — ข้อความจากหน้าเว็บเปลี่ยน session ไม่ได้
+        if (origin != _origin) return;
         _proxy = proxy;
         _proxyOrigin = origin;
-        _ensureSession(origin);
         _send(proxy, {'type': 'state', 'data': _bridge.stateFor(origin)});
       case 'request':
         final id = decoded['id'];
@@ -406,7 +407,11 @@ class _DappBrowserScreenState extends State<DappBrowserScreen> with WidgetsBindi
 
   void _showRequestCard() {
     if (!mounted) return;
-    if (DAppConnectScreen.isOpen || (_cardRoute?.isActive ?? false)) return;
+    if (_cardRoute?.isActive ?? false) return;
+    // การ์ด WalletConnect ที่เปิดทับเบราว์เซอร์อยู่จะแสดงคำขอนี้ต่อจากคิวเอง
+    // แต่ถ้าการ์ดนั้นค้างอยู่ "ใต้" เบราว์เซอร์ (เบราว์เซอร์อยู่บนสุด) ต้องเปิดการ์ดใหม่ ไม่งั้นคำขอค้างโดยไม่มีใครเห็น
+    final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+    if (DAppConnectScreen.isOpen && !onTop) return;
     final route = MaterialPageRoute<void>(builder: (_) => const DAppConnectScreen(closeWhenAnswered: true));
     _cardRoute = route;
     final origin = _origin;
