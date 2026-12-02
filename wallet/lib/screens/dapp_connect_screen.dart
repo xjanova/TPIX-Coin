@@ -430,6 +430,12 @@ class _DAppConnectScreenState extends State<DAppConnectScreen> {
               const SizedBox(height: TpixGap.lg),
             ],
 
+            // อนุมัติแล้ว ยังเหลือขั้นยืนยันเข้าสู่ระบบ — อย่าเพิ่งออกจากแอป
+            if (wc.awaitingSignIn) ...[
+              _buildProgress(l.t('wc.waitingSignIn')),
+              const SizedBox(height: TpixGap.lg),
+            ],
+
             // Pending Proposal
             if (wc.hasPendingProposal) ...[
               _buildProposalCard(l, wc, c),
