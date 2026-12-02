@@ -93,7 +93,7 @@ Real products running on the chain today. Screenshots are from the live sites.
     <td width="50%" valign="top">
       <a href="https://tpix.online/token-factory"><img src="docs/images/projects/token-factory.webp" alt="TPIX Token Factory" /></a>
       <h3>🏭 Token &amp; NFT Factory</h3>
-      Create ERC-20 (standard, utility, reward, governance, stablecoin) and ERC-721 tokens without writing code. <b>Status: live</b> (Factory V2).
+      Create ERC-20 (standard, utility, reward, governance, stablecoin) and ERC-721 tokens without writing code. <b>Status: live</b> (Factory V2, created through the site). A self-service ERC-20 factory where anyone pays a TPIX fee and creates a token from their own wallet (<code>TPIXPublicTokenFactory</code>) is written and tested, not yet deployed.
     </td>
     <td width="50%" valign="top">
       <a href="https://tpix.online/masternode"><img src="docs/images/projects/masternode.webp" alt="TPIX Master Node" /></a>
@@ -117,7 +117,7 @@ TPIX Chain runs itself, so it borrows security from no one. Trust has to be earn
 
 IBFT tolerates `f` faulty validators out of `n = 3f + 1` (4 → 1, 7 → 2, 10 → 3, 21 → 6). **Our rule:** no single organisation may hold more than `f` validators.
 
-### Status today (28 Nov 2026)
+### Status today (28 Nov 2026 — chain figures were re-read on 2 Dec, see [Live status](#live-status--2-dec-2026))
 
 | Measure | Status | Notes |
 |---|---|---|
@@ -203,9 +203,39 @@ Full chapter: **[Whitepaper §18 — Security &amp; Trust](https://tpix.online/w
 
 ---
 
+## Live status — 2 Dec 2026
+
+Read directly from the chains on 2026-12-02 (read-only RPC calls; nothing here is estimated). Anything marked *unknown* could not be checked from a public endpoint.
+
+**TPIX Chain (4289)** — via `https://rpc1.tpix.online`
+
+| Measure | Value |
+|---|---|
+| Chain ID | `4289` (`0x10c1`) |
+| Latest block seen | `5,007,560` at 2026-12-02 11:31:38 UTC · the last 1,000 blocks averaged 2.0 s |
+| Block fill | The latest block had 0 transactions (the chain is quiet; zero-gas) |
+| Registered contracts | All 23 addresses in the registry hold code on chain (`eth_getCode`) |
+| Validators (IBFT sealers) | *Unknown from outside* — the public RPC blocks the `istanbul_*` methods. The 4-validator figure above is the team's own record, not re-measured here |
+| `NodeRegistryV2` | 0 registered operators, 0 active validators, reward pool 0 TPIX funded (1.4B TPIX pool reserved, not yet funded) |
+| `TPIXTokenFactoryV2` | 1 token created so far |
+| `WTPIX` ↔ `TPIXDEXPair` WTPIX/USDT | Pair reserves: 199.9 WTPIX / 19.99 USDT (6 decimals) |
+| Public self-service token factory | `TPIXPublicTokenFactory` is **written and tested but not deployed** — see [`contracts/scripts/deploy-public-token-factory.js`](contracts/scripts/deploy-public-token-factory.js) |
+
+**BNB Smart Chain (56)** — read via `bsc-dataseed.binance.org`
+
+| Item | Address | State |
+|---|---|---|
+| `wTPIX` (BEP-20) | [`0x0A3dB168…2DFF`](https://bscscan.com/address/0x0A3dB168aF6b85e61D81CA78C608BDadAC832DFF) | Has code · total supply 258 wTPIX · Sourcify `exact_match` (verified 2026-12-02) |
+| Minter | [`0x0A4Ee875…78f1`](https://bscscan.com/address/0x0A4Ee87551eF041f3EecFBBfdcfFC1B46a4878f1) | Has code · Sourcify `exact_match` (verified 2026-12-02) |
+| PancakeSwap V2 wTPIX / USDT pair | [`0x66e805e2…a431`](https://bscscan.com/address/0x66e805e24e633fc8b6855535bb0378034f2ca431) | Reserves 200 wTPIX / 10 USDT → **0.05 USDT per wTPIX** (10 ÷ 200) |
+
+The same address `0x0A3d…2DFF` / `0x0A4E…78f1` appears on both chains; they are different contracts on different chains (on TPIX Chain they are `WTPIX` and `USDT_TPIX`). The BSC pair's USDT is `0x55d3…7955` (BSC-USD).
+
+---
+
 ## Deployed Contracts
 
-Source of truth: [`contracts/deployed-contracts.json`](contracts/deployed-contracts.json) (updated 2026-11-26). All addresses are on TPIX Chain (4289). Contracts from before the 6 Aug 2026 re-genesis no longer exist.
+Source of truth: [`contracts/deployed-contracts.json`](contracts/deployed-contracts.json) (updated 2026-12-02). All addresses are on TPIX Chain (4289). Contracts from before the 6 Aug 2026 re-genesis no longer exist.
 
 | Area | Contract | Address | Source |
 |---|---|---|---|

@@ -1,7 +1,7 @@
 {
   "_doc": "Registry of deployed contracts on TPIX Chain (4289). Keep in sync after each deploy. Feeds scripts/verify-sources.js and external explorers/aggregators.",
   "_schema_version": 2,
-  "updated": "2026-11-26",
+  "updated": "2026-12-02",
   "chain": {
     "chainId": 4289,
     "name": "TPIX Chain",
@@ -462,5 +462,43 @@
     "howToAdd": "After deploying a new contract, append { name, address, sourceFile, compilerVersion, optimizer, description, verified: false } to `contracts` and run `npm run verify:sources`. The script updates `verified: true` on success.",
     "howToVerifyItIsReal": "curl -s -X POST <rpc> -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"method\":\"eth_getCode\",\"params\":[\"<address>\",\"latest\"],\"id\":1}' — anything other than 0x means the contract exists.",
     "aggregators": "CoinGecko, CoinMarketCap, DeFiLlama, and CEX listings all check source verification status on the block explorer — keep this file up to date."
+  },
+  "status": {
+    "asOf": "2026-12-02",
+    "source": "read-only RPC calls (rpc1.tpix.online, bsc-dataseed.binance.org) + Sourcify v2",
+    "tpixChain": {
+      "chainId": 4289,
+      "latestBlock": 5007560,
+      "latestBlockTime": "2026-12-02T11:31:38Z",
+      "avgBlockSeconds": 2,
+      "registeredContractsWithCode": 23,
+      "validators": null,
+      "_validatorsNote": "unknown — istanbul_* RPC methods are blocked on the public endpoint",
+      "nodeRegistryV2": {
+        "operators": 0,
+        "activeValidators": 0,
+        "rewardPoolFundedTPIX": "0"
+      },
+      "tokenFactoryV2Tokens": 1,
+      "publicTokenFactory": "written + tested, not deployed (contracts/scripts/deploy-public-token-factory.js)"
+    },
+    "bsc": {
+      "chainId": 56,
+      "wTPIX": {
+        "address": "0x0A3dB168aF6b85e61D81CA78C608BDadAC832DFF",
+        "totalSupply": "258",
+        "sourcify": "exact_match"
+      },
+      "minter": {
+        "address": "0x0A4Ee87551eF041f3EecFBBfdcfFC1B46a4878f1",
+        "sourcify": "exact_match"
+      },
+      "pancakeV2Pair_wTPIX_USDT": {
+        "address": "0x66e805e24e633fc8b6855535bb0378034f2ca431",
+        "reserveWTPIX": "200",
+        "reserveUSDT": "10",
+        "priceUSDT": 0.05
+      }
+    }
   }
 }
