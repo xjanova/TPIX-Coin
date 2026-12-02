@@ -62,6 +62,13 @@ extension _DAppObsidian on _DAppConnectScreenState {
                             icon: Icons.hourglass_top_rounded,
                             lines: [l.t('wc.waitingRequest')],
                           ),
+                        // อนุมัติแล้ว ยังเหลือขั้นยืนยันเข้าสู่ระบบ — อย่าเพิ่งออกจากแอป
+                        if (wc.awaitingSignIn)
+                          ObsidianNotice(
+                            tone: ObsidianTone.info,
+                            icon: Icons.hourglass_top_rounded,
+                            lines: [l.t('wc.waitingSignIn')],
+                          ),
                         if (wc.hasPendingProposal) _obsProposal(l, wc),
                         if (wc.hasPendingRequest) _obsRequest(l, wc),
                       ]) ...[card, const SizedBox(height: 14)],

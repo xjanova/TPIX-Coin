@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
@@ -12,6 +13,7 @@ import 'package:tpix_wallet/services/tpix_dex_service.dart' show TpixDexService;
 import 'package:tpix_wallet/services/tx_decoder.dart' show TxFeeQuote, TxFeeState;
 import 'package:tpix_wallet/services/wallet_service.dart' show InsufficientGasException, WalletChangedException;
 import 'package:tpix_wallet/services/wc_deep_link.dart';
+import 'package:tpix_wallet/services/wc_relay_guard.dart';
 import 'package:tpix_wallet/services/wc_request_rules.dart';
 
 /// WalletConnect v2 service — manages dApp connections for TPIX Wallet.
@@ -115,6 +117,13 @@ class WalletConnectService extends ChangeNotifier {
       WcRequestRules.sessionAllows(sessionAccounts: _sessionAccounts(topic), signer: signer);
 
   ReownWalletKit? _walletKit;
+
+  /// คุมสายไป relay (ตรวจว่ายังมีชีวิต / ต่อใหม่) — สร้างตอน init เสร็จ
+  WcRelayGuard? _relay;
+  AppLifecycleListener? _lifecycle;
+
+  /// pairing topic → ตัวรอ "คำขอเชื่อมต่อมาถึง" ของ [pair]
+  final Map<String, Completer<void>> _proposalWaiters = {};
   WalletProvider? _walletProvider;
 
   bool _initialized = false;
@@ -156,6 +165,10 @@ class WalletConnectService extends ChangeNotifier {
 
   /// ข้อความที่หน้าเชื่อมต่อต้องโชว์ผู้ใช้ (null = ไม่มี)
   WcNotice? get notice => _notice;
+
+  /// อนุมัติการเชื่อมต่อแล้ว รอเว็บส่งคำขอยืนยันเข้าสู่ระบบ (ขั้นที่ 2) — ดู [awaitingSignIn]
+  DateTime? _signInWaitSince;
+  Timer? _signInWaitTimer;
 
   WcVisit? _visit;
   Timer? _visitTimer;
@@ -226,6 +239,8 @@ class WalletConnectService extends ChangeNotifier {
       await kit.init();
 
       _walletKit = kit;
+      _relay = WcRelayGuard.forKit(kit);
+      if (!_disposed) _lifecycle ??= AppLifecycleListener(onRestart: _onAppBack);
       _initialized = true;
       debugPrint('[WC] WalletConnect initialized');
 
@@ -307,7 +322,7 @@ class WalletConnectService extends ChangeNotifier {
     try {
       if (topic == null) throw const WalletConnectPairException('invalid_uri');
       if (!await _waitUntilReady(readyTimeout)) throw const WalletConnectPairException('not_ready');
-      await _walletKit!.pair(uri: Uri.parse(uri.trim()));
+      await _pairAndAwaitProposal(_walletKit!, topic, Uri.parse(uri.trim()));
       debugPrint('[WC] Pairing initiated');
     } catch (e) {
       // ห้าม log ตัว error ดิบ — FormatException ของ Uri มีทั้ง URI (symKey) ติดมา
@@ -321,6 +336,61 @@ class WalletConnectService extends ChangeNotifier {
       if (e is WalletConnectPairException) rethrow;
       throw const WalletConnectPairException('pair_failed');
     }
+  }
+
+  /// จับคู่แล้วรอจนคำขอเชื่อมต่อมาถึงจริง — สายตายแล้ว = ต่อใหม่แล้วฟังซ้ำเอง (ผู้ใช้ไม่ต้องสแกนซ้ำ)
+  /// ★ `pair()` ของ SDK คืนว่าสำเร็จแม้ subscribe ไปไม่ถึง relay (กลืน error) หรือค้างไม่จบเมื่อ socket ตายเงียบ
+  ///   เดิมจึง "สแกนครั้งแรกไม่มีอะไรเกิดขึ้น" ต้องสแกนซ้ำ
+  Future<void> _pairAndAwaitProposal(ReownWalletKit kit, String topic, Uri uri) async {
+    final key = topic.toLowerCase();
+    if (_proposals.any((p) => p.params.pairingTopic.toLowerCase() == key)) return; // การ์ดขึ้นอยู่แล้ว
+    final waiter = _proposalWaiters.putIfAbsent(key, Completer<void>.new);
+    try {
+      final arrived = await WcRelayGuard.untilArrived(
+        arrived: waiter.future,
+        start: () async => kit.pair(uri: uri),
+        // symKey ถูกบันทึกก่อน subscribe เสมอ → ต่อสายใหม่แล้วฟัง topic เดิมพอ relay ส่งคำขอที่ค้างมาให้
+        retry: () async {
+          await _relay?.reconnect();
+          await _relay?.probe(topic);
+        },
+      );
+      if (!arrived) throw const WalletConnectPairException('no_proposal');
+    } finally {
+      if (identical(_proposalWaiters[key], waiter)) _proposalWaiters.remove(key);
+    }
+  }
+
+  /// แอปกลับมาด้านหน้า — มือถือตัดเน็ตของแอปเบื้องหลัง socket ตายเงียบโดย SDK ไม่รู้ตัว
+  /// ตรวจแล้วต่อใหม่ทันที คำขอที่ค้างอยู่ (เช่น ยืนยันเข้าสู่ระบบ) จะได้ขึ้นเลย
+  void _onAppBack() {
+    final relay = _relay;
+    if (relay == null || !_initialized || _disposed) return;
+    final all = sessions;
+    unawaited(relay.ensureAlive(all.isEmpty ? null : all.first.topic));
+  }
+
+  /// เพิ่งอนุมัติการเชื่อมต่อจากการสแกน QR — เว็บกำลังจะส่งคำขอยืนยันเข้าสู่ระบบตามมา
+  bool get awaitingSignIn {
+    final since = _signInWaitSince;
+    if (since == null || _proposals.isNotEmpty || _requests.isNotEmpty) return false;
+    final age = _clock().difference(since);
+    return !age.isNegative && age < browserWaitWindow;
+  }
+
+  void _beginSignInWait() {
+    _signInWaitSince = _clock();
+    _signInWaitTimer?.cancel();
+    _signInWaitTimer = Timer(browserWaitWindow, () {
+      _signInWaitSince = null;
+      _notify();
+    });
+  }
+
+  void _endSignInWait() {
+    _signInWaitSince = null;
+    _signInWaitTimer?.cancel();
+    _signInWaitTimer = null;
   }
 
   // ================================================================
@@ -453,7 +523,10 @@ class WalletConnectService extends ChangeNotifier {
   // ================================================================
 
   void _handleSessionProposal(SessionProposalEvent? event) {
-    if (event == null || _proposals.any((p) => p.id == event.id)) return;
+    if (event == null) return;
+    final waiter = _proposalWaiters[event.params.pairingTopic.toLowerCase()];
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
+    if (_proposals.any((p) => p.id == event.id)) return;
     _proposals.add(event);
     _notify();
     onProposalReceived?.call(event);
@@ -492,6 +565,13 @@ class WalletConnectService extends ChangeNotifier {
         ),
       };
 
+      // SDK กลืน error ตอนส่ง — ตรวจสายก่อน ไม่งั้นคำอนุมัติหายแต่แอปคิดว่าส่งแล้ว
+      if (await _relay?.ensureAlive(proposal.params.pairingTopic) == false) {
+        throw const WalletConnectPairException('relay_down');
+      }
+      // คำขอเซ็นเข้ามาได้ทันทีที่อนุมัติถึงเว็บ (ก่อนบรรทัดถัดไป) → เริ่มรอก่อนส่ง
+      // มาจากเบราว์เซอร์ในเครื่อง = แอปจะพากลับเบราว์เซอร์ ไม่ต้องบอกให้รอในแอป
+      if (_visit == null) _beginSignInWait();
       await kit.approveSession(
         id: proposal.id,
         namespaces: approvedNamespaces,
@@ -500,6 +580,7 @@ class WalletConnectService extends ChangeNotifier {
       debugPrint('[WC] Session approved');
     } catch (e) {
       debugPrint('[WC] Approve failed: ${e.runtimeType}');
+      _endSignInWait();
       _notice = const WcNotice('wc.approveFailed');
     } finally {
       _proposals.removeWhere((p) => p.id == proposal.id);
@@ -587,6 +668,7 @@ class WalletConnectService extends ChangeNotifier {
         _feeQuotes.remove(event.id);
         _captureVerify(kit, event);
         _requests.add(event);
+        _endSignInWait();
         _ensureTpixDexConfig(event.chainId);
         _notify();
         onRequestReceived?.call(event);
@@ -729,6 +811,9 @@ class WalletConnectService extends ChangeNotifier {
       if (local) {
         _completeLocal(request, response);
       } else {
+        if (await _relay?.ensureAlive(request.topic) == false) {
+          throw const WalletConnectPairException('relay_down');
+        }
         await kit!.respondSessionRequest(topic: request.topic, response: response);
       }
       delivered = true;
@@ -1106,6 +1191,8 @@ class WalletConnectService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _visitTimer?.cancel();
+    _signInWaitTimer?.cancel();
+    _lifecycle?.dispose();
     for (final waiter in _initWaiters) {
       if (!waiter.isCompleted) waiter.complete();
     }
