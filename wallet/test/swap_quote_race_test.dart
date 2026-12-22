@@ -106,8 +106,14 @@ class _FakeChains {
       case 'eth_call':
         final data = ((params.first as Map)['data'] as String).toLowerCase();
         if (data.startsWith('0xd06ca61f')) {
-          quotes++;
           final amountIn = BigInt.parse(data.substring(10, 74), radix: 16);
+          // มีแค่พูลคู่ตรง — เส้นทางผ่านเหรียญคั่นกลาง revert
+          if (BigInt.parse(data.substring(138, 202), radix: 16) != BigInt.two) {
+            return http.Response(
+                jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'error': {'code': 3, 'message': 'execution reverted'}}), 200);
+          }
+          // ก้อนจิ๋วที่ใช้วัดราคากลาง ไม่นับเป็นการขอราคาของผู้ใช้
+          if (amountIn >= _e18 ~/ BigInt.from(100)) quotes++;
           final delay = quoteDelay(amountIn);
           if (delay > Duration.zero) await Future<void>.delayed(delay);
           result = '0x${_w(BigInt.from(32))}${_w(BigInt.two)}${_w(amountIn)}${_w(amountIn * BigInt.from(_rate))}';
@@ -362,7 +368,8 @@ void main() {
       await _drain(tester, rounds: 4);
       expect(chains.receiptHosts, isNotEmpty);
       expect(chains.receiptHosts.toSet(), {_bscHost}, reason: 'สลับเชนกลางทางไม่ได้ → ถามสถานะที่ BSC ตลอด');
-      expect(find.text(l.t('swap.success')), findsOneWidget);
+      expect(find.text(l.t('swap.pending')), findsOneWidget);
+      expect(find.text(l.t('swap.success')), findsNothing, reason: 'ยังไม่ยืนยันบนเชน ห้ามขึ้นว่าสำเร็จ');
     }, () => chains.client);
   });
 

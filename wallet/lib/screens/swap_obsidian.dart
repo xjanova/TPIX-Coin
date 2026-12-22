@@ -444,12 +444,7 @@ extension _SwapObsidian on _SwapScreenState {
     // ไม่เพิ่มเลขรอบเอง (ไม่ไปทับรอบที่ผู้ใช้สั่ง) — แค่จำไว้ว่าออกตัวตอนรอบไหน
     final requestId = _quoteRequestId;
     _obsSet(() => _obsRefreshing = true);
-    final quote = await SwapService.getQuote(
-      chain: chain,
-      tokenIn: tokenIn.isNative ? TokenDef.nativeAddress : tokenIn.address,
-      tokenOut: tokenOut.isNative ? TokenDef.nativeAddress : tokenOut.address,
-      amountIn: amountIn,
-    );
+    final (quote, errorKey) = await _requestQuote(chain, tokenIn, tokenOut, amountIn);
     if (!mounted) return;
     final same =
         requestId == _quoteRequestId &&
@@ -464,7 +459,10 @@ extension _SwapObsidian on _SwapScreenState {
     _obsSet(() {
       _obsRefreshing = false;
       // ไม่มีราคา (ไม่มีสภาพคล่อง/เน็ตสะดุด) = ปิดปุ่มแลกไว้ก่อน รอบหน้าลองใหม่เอง
-      if (same) _quoteAmount = quote;
+      if (same) {
+        _quote = quote;
+        _quoteErrorKey = errorKey;
+      }
     });
   }
 
@@ -536,14 +534,24 @@ extension _SwapObsidian on _SwapScreenState {
     final tokenIn = _tokenIn;
     final tokenOut = _tokenOut;
     final amountIn = _obsAmountIn;
-    final quote = _quoteAmount;
+    final quote = _quote;
+    final notice = _classicNotice(l);
     final hasQuote = quote != null && amountIn != null && tokenIn != null && tokenOut != null;
 
     final rows = <Widget>[
       if (hasQuote)
         ObsidianKv(
           l.t('obs.swap.minReceived'),
-          '${obsidianAmountText(SwapService.formatAmount(SwapService.applySlippage(quote, _slippagePercent), tokenOut.decimals))} ${tokenOut.symbol}',
+          '${obsidianAmountText(SwapService.formatAmount(SwapService.applySlippage(quote.amountOut, _slippagePercent), tokenOut.decimals))} ${tokenOut.symbol}',
+        ),
+      if (hasQuote)
+        ObsidianKv(
+          l.t('swap.tpix.priceImpact'),
+          _impactText(quote.impactBps, l),
+          key: const ValueKey('swap-impact'),
+          valueColor: !quote.sendable
+              ? ObsidianColors.danger
+              : (quote.impactBps! >= 300 ? ObsidianColors.warning : null),
         ),
       ObsidianPressable(
         onTap: _networkLocked ? null : _showSlippageDialog,
@@ -555,31 +563,38 @@ extension _SwapObsidian on _SwapScreenState {
           trailing: const Icon(Icons.tune_rounded, size: 14, color: ObsidianColors.textMuted),
         ),
       ),
-      if (hasQuote && _swapFee.feePercent > 0)
-        ObsidianKv(
-          l.t('swap.platformFee'),
-          '${obsidianAmountText(SwapService.formatAmount(_swapFee.calculateFee(amountIn), tokenIn.decimals))} ${tokenIn.symbol} (${_swapFee.feePercent}%)',
-        ),
-      if (hasQuote && _swapFee.feeWallet.isNotEmpty)
-        ObsidianKv(l.t('swap.feeWallet'), FeeService.shortWallet(_swapFee.feeWallet), mono: true),
-      if (tokenIn != null && tokenOut != null) _obsRouteRow(l, st, tokenIn, tokenOut),
+      if (tokenIn != null && tokenOut != null) _obsRouteRow(l, st, tokenIn, tokenOut, via: quote?.viaSymbol),
       ObsidianKv(l.t('swap.network'), _chain.name),
     ];
 
-    return ObsidianPanel(
-      surface: ObsidianCards.details,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ObsidianPanel(
+          surface: ObsidianCards.details,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
+        ),
+        if (notice != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            notice,
+            key: const ValueKey('swap-quote-notice'),
+            textAlign: TextAlign.center,
+            style: st.ui(fontSize: 12.5, height: 1.45, color: ObsidianColors.danger),
+          ),
+        ],
+      ],
     );
   }
 
-  /// [viaWtpix] = เส้นทางของ TPIX DEX ผ่าน WTPIX (เหรียญ ↔ เหรียญ ไม่มีพูลตรง)
+  /// [via] = เหรียญคั่นกลางของเส้นทาง 2 ฮอป (null = คู่ตรง)
   Widget _obsRouteRow(
     LocaleProvider l,
     ObsidianStyle st,
     TokenDef tokenIn,
     TokenDef tokenOut, {
-    bool viaWtpix = false,
+    String? via,
   }) {
     final text = st.ui(fontSize: 13, color: ObsidianColors.text, height: 1.35);
     final dex = _obsDexNames[_chain.chainId];
@@ -600,7 +615,7 @@ extension _SwapObsidian on _SwapScreenState {
                   children: [
                     ObsidianTokenLogo(token: tokenIn, chain: _chain, size: 16),
                     const SizedBox(width: 4),
-                    Text(viaWtpix ? '${tokenIn.symbol} → WTPIX → ' : '${tokenIn.symbol} → ', style: text),
+                    Text(via != null ? '${tokenIn.symbol} → $via → ' : '${tokenIn.symbol} → ', style: text),
                     ObsidianTokenLogo(token: tokenOut, chain: _chain, size: 16),
                     const SizedBox(width: 4),
                     Text(dex == null ? tokenOut.symbol : '${tokenOut.symbol} · $dex', style: text),
@@ -628,8 +643,9 @@ extension _SwapObsidian on _SwapScreenState {
     final balanceKnown = _balanceKnown;
     final hasSufficientBalance = !balanceKnown || (amountIn <= _balanceIn && hasAmount);
     // ยอด/allowance ของเหรียญที่เพิ่งเลือกยังโหลดไม่เสร็จ = ยังเชื่อค่าไม่ได้ (กันแลกเกินยอด/อนุมัติซ้ำเสียค่าแก๊ส)
+    final block = _classicBlock(l);
     final canSwap =
-        hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
+        block == null && hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
 
     String label;
     VoidCallback? onPressed;
@@ -640,9 +656,12 @@ extension _SwapObsidian on _SwapScreenState {
       label = l.t('swap.enterAmount');
     } else if (!hasSufficientBalance) {
       label = l.t('swap.insufficient');
+    } else if (block != null) {
+      label = block.text;
+      onPressed = block.onTap;
     } else if (_needsApproval) {
       label = _isApproving ? l.t('swap.approving') : l.t('obs.swap.approveCta').replaceAll('{symbol}', tokenIn.symbol);
-      onPressed = _busy || _loadingBalance || !balanceKnown ? null : _approve;
+      onPressed = _busy || _loadingBalance || !balanceKnown || !hasQuote ? null : _approve;
       loading = _isApproving;
     } else {
       label = _isSwapping
@@ -760,7 +779,7 @@ extension _SwapObsidian on _SwapScreenState {
               if (q != null)
                 ObsidianKv(
                   l.t('swap.tpix.priceImpact'),
-                  _impactText(q, l),
+                  _impactText(q.impactBps, l),
                   key: const ValueKey('tpix-impact'),
                   valueColor: impactColor,
                 ),
@@ -776,7 +795,7 @@ extension _SwapObsidian on _SwapScreenState {
               ),
               ObsidianKv(l.t('swap.tpix.poolFee'), l.t('swap.tpix.poolFeeValue')),
               ObsidianKv(l.t('swap.tpix.gasFee'), l.t('swap.tpix.gasFeeValue')),
-              if (from != null && to != null) _obsRouteRow(l, st, from, to, viaWtpix: q?.viaWtpix ?? false),
+              if (from != null && to != null) _obsRouteRow(l, st, from, to, via: q?.viaSymbol),
               ObsidianKv(l.t('swap.network'), ChainConfig.tpix.name),
             ],
           ),
@@ -868,15 +887,14 @@ extension _SwapObsidian on _SwapScreenState {
   // ════════════════════════════════════════════════════════════
 
   /// [quote]/[slippage] = ชุดที่ _executeSwap ถ่ายไว้และจะใช้คิด amountOutMin จริง
-  Future<bool?> _obsConfirm(String amountStr, BigInt amountIn, BigInt quote, double slippage) {
+  Future<bool?> _obsConfirm(String amountStr, SwapQuote quote, double slippage) {
     final l = context.read<LocaleProvider>();
     final tokenIn = _tokenIn!;
     final tokenOut = _tokenOut!;
     // ตัวเลขชุดเดียวกับกล่องยืนยันเดิมทุกตัว (6 ตำแหน่ง)
-    final outFormatted = SwapService.formatAmount(quote, tokenOut.decimals);
-    final minOut = SwapService.formatAmount(SwapService.applySlippage(quote, slippage), tokenOut.decimals);
+    final outFormatted = SwapService.formatAmount(quote.amountOut, tokenOut.decimals);
+    final minOut = SwapService.formatAmount(SwapService.applySlippage(quote.amountOut, slippage), tokenOut.decimals);
     final slippageText = '${slippage % 1 == 0 ? slippage.toInt() : slippage}%';
-    final feeFormatted = SwapService.formatAmount(_swapFee.calculateFee(amountIn), tokenIn.decimals);
     final chain = _chain;
 
     return showObsidianSheet<bool>(
@@ -895,14 +913,12 @@ extension _SwapObsidian on _SwapScreenState {
             const SizedBox(height: 8),
             ObsidianKv(l.t('swap.minReceived'), '${minOut.toStringAsFixed(6)} ${tokenOut.symbol}', strong: true),
             ObsidianKv(l.t('swap.slippage'), slippageText),
-            if (_swapFee.feePercent > 0) ...[
-              ObsidianKv(
-                l.t('swap.platformFee'),
-                '${feeFormatted.toStringAsFixed(6)} ${tokenIn.symbol} (${_swapFee.feePercent}%)',
-              ),
-              if (_swapFee.feeWallet.isNotEmpty)
-                ObsidianKv(l.t('swap.feeWallet'), FeeService.shortWallet(_swapFee.feeWallet), mono: true),
-            ],
+            ObsidianKv(
+              l.t('swap.tpix.priceImpact'),
+              _impactText(quote.impactBps, l),
+              valueColor: (quote.impactBps ?? 0) >= 300 ? ObsidianColors.warning : null,
+            ),
+            ObsidianKv(l.t('swap.tpix.route'), _routeText(tokenIn.symbol, quote.viaSymbol, tokenOut.symbol)),
             ObsidianKv(l.t('swap.network'), chain.name),
             const SizedBox(height: 16),
             Row(
@@ -1005,13 +1021,13 @@ extension _SwapObsidian on _SwapScreenState {
           ),
           ObsidianKv(
             l.t('swap.tpix.priceImpact'),
-            _impactText(q, l),
+            _impactText(q.impactBps, l),
             valueColor: bps != null && bps >= 300 ? ObsidianColors.warning : null,
           ),
           ObsidianKv(l.t('swap.slippage'), _slippageText),
           ObsidianKv(l.t('swap.tpix.poolFee'), l.t('swap.tpix.poolFeeValue')),
           ObsidianKv(l.t('swap.tpix.gasFee'), l.t('swap.tpix.gasFeeValue')),
-          ObsidianKv(l.t('swap.tpix.route'), _routeText(q)),
+          ObsidianKv(l.t('swap.tpix.route'), _routeText(q.from.symbol, q.viaSymbol, q.to.symbol)),
           ObsidianKv(l.t('swap.network'), chain.name),
           const SizedBox(height: 16),
           Row(
@@ -1036,7 +1052,7 @@ extension _SwapObsidian on _SwapScreenState {
     );
   }
 
-  void _obsSuccess(String txHash) {
+  void _obsSuccess(String txHash, {required bool confirmed}) {
     final l = context.read<LocaleProvider>();
     final shortTx = txHash.length > 16 ? '${txHash.substring(0, 10)}…${txHash.substring(txHash.length - 6)}' : txHash;
     showObsidianSheet<void>(
@@ -1050,27 +1066,33 @@ extension _SwapObsidian on _SwapScreenState {
               child: Container(
                 width: 64,
                 height: 64,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    center: Alignment(-0.3, -0.4),
-                    radius: 0.95,
-                    colors: [ObsidianColors.successSoft, Color(0xFF059669)],
-                  ),
-                  boxShadow: [BoxShadow(color: Color(0x8034D399), blurRadius: 24, spreadRadius: -4)],
-                ),
-                child: const Icon(Icons.check_rounded, size: 36, color: Colors.white),
+                decoration: confirmed
+                    ? const BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          center: Alignment(-0.3, -0.4),
+                          radius: 0.95,
+                          colors: [ObsidianColors.successSoft, Color(0xFF059669)],
+                        ),
+                        boxShadow: [BoxShadow(color: Color(0x8034D399), blurRadius: 24, spreadRadius: -4)],
+                      )
+                    : BoxDecoration(shape: BoxShape.circle, color: ObsidianColors.warning.withValues(alpha: 0.25)),
+                child: Icon(confirmed ? Icons.check_rounded : Icons.schedule_rounded, size: 36, color: Colors.white),
               ),
             ),
             const SizedBox(height: 14),
             Text(
-              l.t('swap.success'),
+              l.t(confirmed ? 'swap.success' : 'swap.pending'),
               textAlign: TextAlign.center,
-              style: st.ui(fontSize: 18, fontWeight: FontWeight.w600, color: ObsidianColors.successPale),
+              style: st.ui(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: confirmed ? ObsidianColors.successPale : ObsidianColors.warning,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
-              l.t('swap.successDesc'),
+              l.t(confirmed ? 'swap.successDesc' : 'swap.pendingDesc'),
               textAlign: TextAlign.center,
               style: st.ui(fontSize: 13.5, color: ObsidianColors.textSec, height: 1.45),
             ),

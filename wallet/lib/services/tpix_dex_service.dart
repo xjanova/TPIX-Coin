@@ -141,6 +141,7 @@ class TpixDexQuote {
     required this.amountOut,
     required this.path,
     required this.router,
+    this.viaSymbol,
     this.refIn,
     this.refOut,
     this.reserveIn,
@@ -188,7 +189,8 @@ class TpixDexQuote {
   BigInt? get maxAmountInUnderLimit =>
       reserveIn == null ? null : TpixDexMath.maxAmountInForImpact(reserveIn: reserveIn!);
 
-  bool get viaWtpix => path.length > 2;
+  /// เหรียญคั่นกลางของเส้นทาง 2 ฮอป (WTPIX/USDT) — null = คู่ตรง
+  final String? viaSymbol;
 
   /// ยอดขั้นต่ำที่ยอมรับ — ผูกกับราคาที่ผู้ใช้เห็นใน quote นี้ (แบบเว็บ)
   BigInt minOut(double slippagePct) => TpixDexMath.minOut(amountOut, slippagePct);
@@ -671,7 +673,8 @@ class TpixDexService {
 
   /// ขอ quote จริงจาก router — จ่าย [amountIn] (หน่วยเล็กสุดของ [from]) แบบ exact-in
   ///
-  /// token ↔ token ที่ไม่มีคู่ตรง → ลองวิ่งผ่าน WTPIX · revert = noLiquidity
+  /// ลองคู่ตรง + ผ่าน WTPIX + ผ่าน USDT แล้วใช้เส้นทางที่ได้มากสุด (เช่น TPIX → USDT → IDTC)
+  /// ทุกเส้นทาง revert = noLiquidity
   /// price impact: reserve ของพูล (ฮอปเดียว) → quote ก้อนจิ๋ว 1/1000 → วัดไม่ได้ (บล็อกตอนส่ง)
   static Future<TpixDexQuote> quote({
     required TokenDef from,
@@ -689,16 +692,25 @@ class TpixDexService {
 
     final router = cfg.router!;
     final direct = directPath(cfg, from.address, to.address);
-    var path = direct;
-    var amounts = await _amountsOut(router, amountIn, path);
-    if (amounts == null && !from.isNative && !to.isNative) {
-      path = [direct.first, cfg.wtpix!, direct.last];
-      amounts = await _amountsOut(router, amountIn, path);
+    final mids = <String, String>{
+      cfg.wtpix!: 'WTPIX',
+      if (cfg.usdt != null) cfg.usdt!: 'USDT',
+    };
+    final routes = <({List<String> path, String? via})>[
+      (path: direct, via: null),
+      for (final m in mids.entries)
+        if (!direct.contains(m.key)) (path: [direct.first, m.key, direct.last], via: m.value),
+    ];
+    final results = await Future.wait(routes.map((r) => _amountsOut(router, amountIn, r.path)));
+    var best = -1;
+    for (var i = 0; i < routes.length; i++) {
+      final o = results[i]?.last;
+      if (o == null || o <= BigInt.zero) continue;
+      if (best < 0 || o > results[best]!.last) best = i;
     }
-    if (amounts == null || amounts.isEmpty || amounts.last <= BigInt.zero) {
-      throw const TpixDexException(TpixDexError.noLiquidity);
-    }
-    final out = amounts.last;
+    if (best < 0) throw const TpixDexException(TpixDexError.noLiquidity);
+    final path = routes[best].path;
+    final out = results[best]!.last;
 
     BigInt? refIn, refOut, reserveIn, reserveOut;
     if (path.length == 2) {
@@ -710,14 +722,9 @@ class TpixDexService {
     }
     // อ่าน reserve ไม่ได้ / วิ่ง 2 ฮอป → ราคากลางจาก quote ก้อนจิ๋ว (ห้ามถือว่า impact = 0)
     if (refIn == null) {
-      final probe = amountIn ~/ BigInt.from(1000);
-      if (probe > BigInt.zero) {
-        final p = await _amountsOut(router, probe, path);
-        if (p != null && p.isNotEmpty && p.last > BigInt.zero) {
-          refIn = probe;
-          refOut = p.last;
-        }
-      }
+      final ref = await SwapService.probeReference(amountIn, (a) => _amountsOut(router, a, path));
+      refIn = ref?.refIn;
+      refOut = ref?.refOut;
     }
 
     return TpixDexQuote(
@@ -727,6 +734,7 @@ class TpixDexService {
       amountOut: out,
       path: List.unmodifiable(path),
       router: router,
+      viaSymbol: routes[best].via,
       refIn: refIn,
       refOut: refOut,
       reserveIn: reserveIn,

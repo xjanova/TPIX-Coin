@@ -242,7 +242,7 @@ void main() {
       final idtc = TokenDef(address: dexToken, name: 'IDTC', symbol: 'IDTC', decimals: 18);
       final q = await TpixDexService.quote(from: idtc, to: usdt(), amountIn: BigInt.from(100) * e18);
       expect(q.path, [dexToken, dexWtpix, dexUsdt]);
-      expect(q.viaWtpix, isTrue);
+      expect(q.viaSymbol, 'WTPIX');
       expect(q.impactKnown, isTrue);
       expect(q.impactBps, greaterThan(0));
     });
