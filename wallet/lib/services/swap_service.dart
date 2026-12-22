@@ -73,7 +73,7 @@ class SwapService {
 
   /// ขอราคาจาก router: ลองคู่ตรง + ผ่าน wrapped native / USDT / USDC แล้วเลือกเส้นทางที่ได้มากสุด
   ///
-  /// throws [SwapQuoteException] — ไม่มีเส้นทางเลย = noLiquidity · โหนดตอบไม่ได้ = unreachable
+  /// throws [SwapQuoteException] — ไม่มีเส้นทางเลย = noLiquidity · ถามได้ไม่ครบทุกเส้นทาง = unreachable
   static Future<SwapQuote> getQuote({
     required ChainConfig chain,
     required String tokenIn,
@@ -83,18 +83,21 @@ class SwapService {
     final router = chain.dexRouterAddress;
     if (router == null || amountIn <= BigInt.zero) throw const SwapQuoteException(SwapQuoteError.noLiquidity);
 
-    var unreachable = false;
-    Future<List<BigInt>?> ask(BigInt amount, List<String> path) async {
+    // null = revert (ไม่มีพูลบนเส้นทางนี้) · โหนดไม่ได้ตอบราคาจริง = ลองซ้ำหนึ่งครั้งแล้ว throw unreachable
+    // ★ ห้ามข้ามเส้นทางที่ "ยังไม่รู้": เส้นทางที่เหลืออาจแย่กว่ามาก และวัดผลกระทบเทียบกับตัวมันเองไม่เห็น
+    Future<List<BigInt>?> ask(BigInt amount, List<String> path, {bool retry = true}) async {
       try {
         return await _amountsOut(chain, router, amount, path);
       } on RpcException catch (e) {
-        // revert = ไม่มีพูลบนเส้นทางนี้ · error อื่นของโหนด (เช่น จำกัดจำนวนคำขอ) = ยังไม่รู้
-        if (e.code != 3 && !e.message.toLowerCase().contains('revert')) unreachable = true;
-        return null;
-      } catch (_) {
-        unreachable = true;
-        return null;
+        if (e.isRevert) return null;
+      } on RpcUnavailableException {
+        throw const SwapQuoteException(SwapQuoteError.unreachable); // ลองครบทุก RPC แล้ว
+      } on FormatException {
+        // ผลผิดรูป — ลองซ้ำแบบเดียวกัน
       }
+      if (!retry) throw const SwapQuoteException(SwapQuoteError.unreachable);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      return ask(amount, path, retry: false);
     }
 
     final routes = _routes(chain, tokenIn, tokenOut);
@@ -105,9 +108,7 @@ class SwapService {
       if (out == null || out <= BigInt.zero) continue;
       if (best < 0 || out > results[best]!.last) best = i;
     }
-    if (best < 0) {
-      throw SwapQuoteException(unreachable ? SwapQuoteError.unreachable : SwapQuoteError.noLiquidity);
-    }
+    if (best < 0) throw const SwapQuoteException(SwapQuoteError.noLiquidity);
 
     final path = routes[best].path;
     final ref = await probeReference(amountIn, (amount) => ask(amount, path));
@@ -147,7 +148,7 @@ class SwapService {
     return ref;
   }
 
-  static Future<List<BigInt>?> _amountsOut(
+  static Future<List<BigInt>> _amountsOut(
       ChainConfig chain, String router, BigInt amountIn, List<String> path) async {
     // getAmountsOut(uint256 amountIn, address[] path)
     final amountHex = amountIn.toRadixString(16).padLeft(64, '0');
@@ -156,8 +157,10 @@ class SwapService {
         .ethCall(router, '$_getAmountsOut$amountHex$pathOffset${_encodePath(path)}');
     final raw = result?.replaceFirst('0x', '') ?? '';
     // offset(32) + length(32) + สมาชิกละ 32 — ต้องครบเท่าจำนวนเหรียญในเส้นทาง
-    if (raw.length < 128 + 64 * path.length) return null;
-    if (BigInt.parse(raw.substring(64, 128), radix: 16) != BigInt.from(path.length)) return null;
+    if (raw.length < 128 + 64 * path.length ||
+        BigInt.parse(raw.substring(64, 128), radix: 16) != BigInt.from(path.length)) {
+      throw const FormatException('getAmountsOut: unexpected result');
+    }
     return [
       for (var i = 0; i < path.length; i++)
         BigInt.parse(raw.substring(128 + 64 * i, 192 + 64 * i), radix: 16),

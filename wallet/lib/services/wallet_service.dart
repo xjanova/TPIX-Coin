@@ -1287,6 +1287,26 @@ class WalletService {
     await DbService.updateTxStatus(txHash, newStatus);
   }
 
+  /// ถามผลของธุรกรรมที่เราส่งและยังขึ้นว่ารอ — คืน true เมื่อมีแถวเปลี่ยน
+  ///
+  /// ประวัติไม่ได้เก็บว่าแถวไหนอยู่เชนไหน จึงถามทุกเชน: hash เดียวมีได้เชนเดียว (EIP-155)
+  /// เชนที่ไม่มีใบเสร็จ/ติดต่อไม่ได้ = ไม่รู้ผล คงสถานะรอไว้ · ถามแค่ [limit] แถวใหม่สุดต่อรอบ
+  Future<bool> resolvePendingTxs({int limit = 10}) async {
+    final pending = (await getActiveTxHistory())
+        .where((t) => t.status == 'pending' && t.direction == 'sent')
+        .take(limit)
+        .toList();
+    final changed = await Future.wait(pending.map((t) async {
+      final results = await Future.wait(
+          ChainConfig.all.map((c) => checkTransactionStatus(t.txHash, chainId: c.chainId)));
+      final status = results.nonNulls.firstOrNull;
+      if (status == null) return false;
+      await updateTxStatus(t.txHash, status);
+      return true;
+    }));
+    return changed.contains(true);
+  }
+
   // ================================================================
   // Helpers
   // ================================================================

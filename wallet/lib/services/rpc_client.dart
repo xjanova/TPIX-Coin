@@ -32,6 +32,9 @@ class RpcException implements Exception {
 
   const RpcException(this.message, {this.code});
 
+  /// สัญญา revert จริง (คำตอบของเชน) — error อื่น เช่น จำกัดจำนวนคำขอ (-32005) = ยังไม่รู้คำตอบ
+  bool get isRevert => code == 3 || message.toLowerCase().contains('revert');
+
   @override
   String toString() => message;
 }

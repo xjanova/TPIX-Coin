@@ -647,17 +647,28 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
         if (status == 'confirmed') {
           // Reload actual allowance from chain
-          final allowance = await SwapService.checkAllowance(
-            chain: chain,
-            tokenAddress: tokenIn.address,
-            ownerAddress: wallet.address!,
-          );
+          BigInt? allowance;
+          try {
+            allowance = await SwapService.checkAllowance(
+              chain: chain,
+              tokenAddress: tokenIn.address,
+              ownerAddress: owner,
+            );
+          } catch (e) {
+            debugPrint('SwapScreen.allowance: ${e.runtimeType}');
+          }
           if (mounted) {
             setState(() {
-              _allowance = allowance;
+              if (allowance != null) {
+                _allowance = allowance;
+              } else {
+                // อนุมัติสำเร็จแล้วแค่อ่านค่าไม่ได้ → "ไม่รู้" (ปุ่มลองอ่านใหม่) ไม่ใช่ล้มเหลว/ชวนอนุมัติซ้ำ
+                _balanceFor = null;
+              }
               _isApproving = false;
             });
             SynthService.playSendSuccess();
+            if (allowance == null) _loadBalance();
           }
         } else {
           throw _SwapStepException(status == 'failed' ? 'swap.err.approvalReverted' : 'swap.err.approvalPending');
@@ -673,7 +684,10 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
             backgroundColor: AppTheme.danger,
           ),
         );
-        setState(() => _isApproving = false);
+        setState(() {
+          _isApproving = false;
+          _balanceFor = null; // จนกว่าอ่าน allowance ใหม่ได้ ห้ามชวนอนุมัติซ้ำจากค่าเก่า
+        });
         _loadBalance(); // อนุมัติอาจยืนยันทีหลัง (รอเกินเวลา) — อ่าน allowance ใหม่ ไม่ให้กดอนุมัติซ้ำ
       }
     }

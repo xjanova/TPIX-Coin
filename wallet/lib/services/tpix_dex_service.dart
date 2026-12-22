@@ -590,7 +590,8 @@ class TpixDexService {
 
   static String _hex(Uint8List data) => bytesToHex(data, include0x: true);
 
-  /// eth_call บนเชน TPIX · revert/ผลผิดรูป = null · ติดต่อไม่ได้ = throw unreachable
+  /// eth_call บนเชน TPIX · revert/ผลผิดรูป = null · ติดต่อไม่ได้/โหนดไม่ยอมตอบ = throw unreachable
+  /// (โหนดจำกัดคำขอไม่ใช่ "ไม่มีพูล" — ถ้านับเป็น revert จะเลือกเส้นทางที่แย่กว่าโดยไม่รู้ตัว)
   static Future<List<dynamic>?> _call(String to, String fn, List<dynamic> params) async {
     try {
       final out = await RpcClient.tpix.ethCall(to, _hex(_fn(fn).encodeCall(params)));
@@ -599,6 +600,7 @@ class TpixDexService {
     } on RpcUnavailableException {
       throw const TpixDexException(TpixDexError.unreachable);
     } on RpcException catch (e) {
+      if (!e.isRevert) throw const TpixDexException(TpixDexError.unreachable);
       debugPrint('TpixDexService $fn reverted: ${e.code}');
       return null;
     } catch (e) {
