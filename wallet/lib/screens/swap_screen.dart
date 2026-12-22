@@ -9,7 +9,6 @@ import '../core/theme.dart';
 import '../core/themes/theme_bundle.dart';
 import '../core/themes/widgets/screen_background.dart';
 import '../models/chain_config.dart';
-import '../services/fee_service.dart';
 import '../services/rpc_client.dart';
 import '../services/swap_service.dart';
 import '../services/synth_service.dart';
@@ -47,7 +46,11 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
   // Amount
   final _amountController = TextEditingController();
-  BigInt? _quoteAmount;
+  SwapQuote? _quote;
+  BigInt? get _quoteAmount => _quote?.amountOut;
+
+  /// เหตุที่ขอราคาล่าสุดไม่ได้ (คีย์ข้อความ) — null = ไม่มีปัญหา
+  String? _quoteErrorKey;
   bool _isQuoting = false;
   Timer? _quoteDebounce;
 
@@ -91,10 +94,6 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
   /// กำลังอนุมัติ/แลก — ธุรกรรมที่รอผลอ้างอิงเชน/เหรียญ/จำนวนชุดนี้ ห้ามแก้อินพุตกลางทาง
   bool get _busy => _isSwapping || _isApproving;
-
-  // Platform fee from tpix.online
-  SwapFeeConfig _swapFee = SwapFeeConfig.fallback();
-  bool _loadingFeeConfig = true;
 
   // Animation
   late AnimationController _flipController;
@@ -146,7 +145,6 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     _tokenIn = evmChain.nativeToken;
     _tokenOut = evmChain.knownTokens.isNotEmpty ? evmChain.knownTokens.first : null;
     _loadBalance();
-    _loadFeeConfig();
     _tpix.load();
   }
 
@@ -157,16 +155,6 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       _amountController.text = _tpix.amountText;
     }
     setState(() {});
-  }
-
-  Future<void> _loadFeeConfig() async {
-    final fee = await FeeService.getSwapFee();
-    if (mounted) {
-      setState(() {
-        _swapFee = fee;
-        _loadingFeeConfig = false;
-      });
-    }
   }
 
   @override
@@ -199,7 +187,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
   void _invalidateQuote() {
     _quoteDebounce?.cancel();
     _quoteRequestId++;
-    _quoteAmount = null;
+    _quote = null;
+    _quoteErrorKey = null;
     _isQuoting = false;
   }
 
@@ -262,7 +251,11 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
           gasReserve = price * BigInt.from(_swapGasLimit) * BigInt.from(12) ~/ BigInt.from(10);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // ยอดหรือ allowance อ่านไม่ได้ = ไม่ใช้ทั้งชุด (เดา allowance เป็น 0 จะชวนอนุมัติซ้ำ เสียค่าแก๊ส)
+      balance = null;
+      allowance = null;
+    }
     if (!mounted) return;
     if (requestId != _balanceRequestId) return; // รอบใหม่กว่าจะปิดสถานะโหลดเอง
     setState(() {
@@ -301,24 +294,66 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     final requestId = ++_quoteRequestId;
     final chain = _chain;
     setState(() {
-      _quoteAmount = null;
+      _quote = null;
+      _quoteErrorKey = null;
       _isQuoting = true;
     });
 
-    final quote = await SwapService.getQuote(
-      chain: chain,
-      tokenIn: tokenIn.isNative ? TokenDef.nativeAddress : tokenIn.address,
-      tokenOut: tokenOut.isNative ? TokenDef.nativeAddress : tokenOut.address,
-      amountIn: amountIn,
-    );
+    final (quote, errorKey) = await _requestQuote(chain, tokenIn, tokenOut, amountIn);
 
     if (!mounted) return;
     // ระหว่างรอมีการแก้จำนวน/เหรียญ/เชน หรือเริ่มขอรอบใหม่ = ผลนี้เป็นของอินพุตเก่า ทิ้ง
     if (requestId != _quoteRequestId) return;
     setState(() {
-      _quoteAmount = quote;
+      _quote = quote;
+      _quoteErrorKey = errorKey;
       _isQuoting = false;
     });
+  }
+
+  /// ขอราคา → (ราคา, null) หรือ (null, คีย์ข้อความของเหตุที่ขอไม่ได้) · ไม่ throw
+  Future<(SwapQuote?, String?)> _requestQuote(
+      ChainConfig chain, TokenDef tokenIn, TokenDef tokenOut, BigInt amountIn) async {
+    try {
+      final quote = await SwapService.getQuote(
+        chain: chain,
+        tokenIn: tokenIn.address,
+        tokenOut: tokenOut.address,
+        amountIn: amountIn,
+      );
+      return (quote, null);
+    } on SwapQuoteException catch (e) {
+      return (null, e.code == SwapQuoteError.noLiquidity ? 'swap.err.noLiquidity' : 'swap.err.unreachable');
+    } catch (e) {
+      debugPrint('SwapScreen.quote: ${e.runtimeType}');
+      return (null, 'swap.tpix.err.generic');
+    }
+  }
+
+  /// ด่านก่อนอนุมัติ/แลกบน BSC/Polygon/Ethereum (ทุกธีมใช้ร่วมกัน) — null = ไม่มีอะไรขวาง
+  ({String text, VoidCallback? onTap})? _classicBlock(LocaleProvider l) {
+    if (_busy) return null;
+    if (!_balanceKnown && !_loadingBalance) {
+      return (text: l.t('swap.tpix.balanceUnknown'), onTap: _loadBalance);
+    }
+    if (_isQuoting) return null;
+    if (_quoteErrorKey != null) return (text: l.t('swap.tpix.retryQuote'), onTap: _fetchQuote);
+    final q = _quote;
+    if (q == null) return null;
+    if (!q.impactKnown) return (text: l.t('swap.tpix.impactUnknownButton'), onTap: _fetchQuote);
+    if (q.exceedsImpactLimit) return (text: l.t('swap.tpix.impactTooHighButton'), onTap: null);
+    return null;
+  }
+
+  /// คำอธิบายใต้ราคา: ขอราคาไม่ได้เพราะอะไร / ทำไมไม้นี้ถูกบล็อก — null = ไม่มี
+  String? _classicNotice(LocaleProvider l) {
+    final key = _quoteErrorKey;
+    if (key != null) return l.t(key).replaceAll('{chain}', _chain.name);
+    final q = _quote;
+    if (q == null) return null;
+    if (!q.impactKnown) return l.t('swap.tpix.err.impactUnknown');
+    if (q.exceedsImpactLimit) return l.t('swap.tpix.err.impactTooHigh');
+    return null;
   }
 
   void _flipTokens() {
@@ -448,8 +483,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       // ส่งตาม quote ที่ผู้ใช้เห็นในกล่องยืนยันเท่านั้น (minOut ผูกกับตัวเลขนั้น)
       final result = await _tpix.swap(quote: quote, slippagePct: _slippagePercent);
       if (!mounted || result == null) return;
-      SynthService.playSendSuccess();
-      _showSuccessDialog(result.txHash);
+      if (result.confirmed) SynthService.playSendSuccess();
+      _showSuccessDialog(result.txHash, confirmed: result.confirmed);
     } catch (e) {
       if (!mounted) return;
       SynthService.playError();
@@ -484,14 +519,13 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     return l.t('swap.tpix.err.generic');
   }
 
-  String _impactText(TpixDexQuote q, LocaleProvider l) {
-    final bps = q.impactBps;
+  String _impactText(int? bps, LocaleProvider l) {
     if (bps == null) return l.t('swap.tpix.impactUnknownValue');
     if (bps == 0) return '< 0.01%';
     return '${(bps / 100).toStringAsFixed(2)}%';
   }
 
-  String _routeText(TpixDexQuote q) => [q.from.symbol, if (q.viaWtpix) 'WTPIX', q.to.symbol].join(' → ');
+  String _routeText(String from, String? via, String to) => [from, ?via, to].join(' → ');
 
   String get _slippageText => '${_slippagePercent % 1 == 0 ? _slippagePercent.toInt() : _slippagePercent}%';
 
@@ -521,12 +555,12 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
             _confirmRow(l.t('swap.from'), '${TpixDexMath.display(q.amountIn, q.from.decimals)} ${q.from.symbol}'),
             _confirmRow(l.t('swap.toEstimated'), '${TpixDexMath.display(q.amountOut, q.to.decimals)} ${q.to.symbol}'),
             _confirmRow(l.t('swap.minReceived'), '${TpixDexMath.display(minOut, q.to.decimals)} ${q.to.symbol}'),
-            _confirmRow(l.t('swap.tpix.priceImpact'), _impactText(q, l)),
+            _confirmRow(l.t('swap.tpix.priceImpact'), _impactText(q.impactBps, l)),
             _confirmRow(l.t('swap.slippage'), _slippageText),
             const Divider(color: AppTheme.textMuted, height: 16),
             _confirmRow(l.t('swap.tpix.poolFee'), l.t('swap.tpix.poolFeeValue')),
             _confirmRow(l.t('swap.tpix.gasFee'), l.t('swap.tpix.gasFeeValue')),
-            _confirmRow(l.t('swap.tpix.route'), _routeText(q)),
+            _confirmRow(l.t('swap.tpix.route'), _routeText(q.from.symbol, q.viaSymbol, q.to.symbol)),
             _confirmRow(l.t('swap.network'), ChainConfig.tpix.name),
           ],
         ),
@@ -613,17 +647,28 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
         if (status == 'confirmed') {
           // Reload actual allowance from chain
-          final allowance = await SwapService.checkAllowance(
-            chain: chain,
-            tokenAddress: tokenIn.address,
-            ownerAddress: wallet.address!,
-          );
+          BigInt? allowance;
+          try {
+            allowance = await SwapService.checkAllowance(
+              chain: chain,
+              tokenAddress: tokenIn.address,
+              ownerAddress: owner,
+            );
+          } catch (e) {
+            debugPrint('SwapScreen.allowance: ${e.runtimeType}');
+          }
           if (mounted) {
             setState(() {
-              _allowance = allowance;
+              if (allowance != null) {
+                _allowance = allowance;
+              } else {
+                // อนุมัติสำเร็จแล้วแค่อ่านค่าไม่ได้ → "ไม่รู้" (ปุ่มลองอ่านใหม่) ไม่ใช่ล้มเหลว/ชวนอนุมัติซ้ำ
+                _balanceFor = null;
+              }
               _isApproving = false;
             });
             SynthService.playSendSuccess();
+            if (allowance == null) _loadBalance();
           }
         } else {
           throw _SwapStepException(status == 'failed' ? 'swap.err.approvalReverted' : 'swap.err.approvalPending');
@@ -639,7 +684,10 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
             backgroundColor: AppTheme.danger,
           ),
         );
-        setState(() => _isApproving = false);
+        setState(() {
+          _isApproving = false;
+          _balanceFor = null; // จนกว่าอ่าน allowance ใหม่ได้ ห้ามชวนอนุมัติซ้ำจากค่าเก่า
+        });
         _loadBalance(); // อนุมัติอาจยืนยันทีหลัง (รอเกินเวลา) — อ่าน allowance ใหม่ ไม่ให้กดอนุมัติซ้ำ
       }
     }
@@ -687,7 +735,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     // เชนที่ส่ง/ถามสถานะ และบันทึกหลังบ้าน ใช้ชุดเดียวกันทั้งหมด (ไม่อ่าน _quoteAmount/_chain ซ้ำ)
     final tokenIn = _tokenIn;
     final tokenOut = _tokenOut;
-    final quote = _quoteAmount;
+    final quote = _quote;
     final chain = _chain;
     final router = chain.dexRouterAddress;
     final slippage = _slippagePercent;
@@ -697,9 +745,12 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     if (amountStr.isEmpty) return;
     final amountIn = _parseAmountOrWarn(tokenIn);
     if (amountIn == null || !_balanceKnown || amountIn > _balanceIn) return;
+    // ด่านสุดท้าย: ราคาต้องเป็นของจำนวนนี้ และผลกระทบต่อราคาวัดได้ + ไม่เกินเพดาน
+    // (slippage กันไม่ได้ — คิดจากราคาที่แย่อยู่แล้วของพูลบาง ๆ)
+    if (!quote.sendable || quote.amountIn != amountIn) return;
 
     // Confirm dialog — "รับขั้นต่ำ" ที่ผู้ใช้เห็น = amountOutMin ที่ส่งจริง
-    final confirmed = await _showConfirmDialog(amountStr, amountIn, quote, slippage);
+    final confirmed = await _showConfirmDialog(amountStr, quote, slippage);
     if (confirmed != true || !mounted) return;
 
     setState(() => _isSwapping = true);
@@ -711,7 +762,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       final authed = await authorizeTransaction(context, reason: context.read<LocaleProvider>().t('swap.authReason'));
       if (!authed || !mounted || owner == null) return;
       SynthService.playSend();
-      final amountOutMin = SwapService.applySlippage(quote, slippage);
+      final amountOutMin = SwapService.applySlippage(quote.amountOut, slippage);
 
       final tokenInAddr = tokenIn.isNative ? TokenDef.nativeAddress : tokenIn.address;
       final tokenOutAddr = tokenOut.isNative ? TokenDef.nativeAddress : tokenOut.address;
@@ -719,7 +770,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
       // Build swap calldata for the DEX router
       final swapData = SwapService.buildSwapData(
-        chain: chain,
+        path: quote.path,
         tokenIn: tokenInAddr,
         tokenOut: tokenOutAddr,
         amountIn: amountIn,
@@ -757,21 +808,17 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
 
       if (status == 'confirmed') {
         SynthService.playSendSuccess();
-        _showSuccessDialog(txHash);
+        _showSuccessDialog(txHash, confirmed: true);
 
         // Record swap on backend (best-effort, non-blocking)
-        final outAmount = SwapService.formatAmount(quote, tokenOut.decimals);
-        final feeAmt = SwapService.formatAmount(
-          _swapFee.calculateFee(amountIn),
-          tokenIn.decimals,
-        );
+        final outAmount = SwapService.formatAmount(quote.amountOut, tokenOut.decimals);
         WalletAuthService.recordSwap(
           walletAddress: wallet.address!,
           fromToken: tokenIn.isNative ? '0x0000000000000000000000000000000000000000' : tokenIn.address,
           toToken: tokenOut.isNative ? '0x0000000000000000000000000000000000000000' : tokenOut.address,
           fromAmount: double.tryParse(amountStr) ?? 0,
           toAmount: outAmount,
-          feeAmount: feeAmt,
+          feeAmount: 0, // แอปไม่ได้หักค่าธรรมเนียม — ห้ามบันทึกยอดที่ไม่ได้เก็บจริง
           txHash: txHash,
           chainId: chain.chainId,
           signFn: wallet.signPersonalMessage,
@@ -780,8 +827,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         throw const _SwapStepException('swap.tpix.err.reverted');
       } else {
         // Still pending after 60s — show tx hash so user can track
-        SynthService.playSendSuccess();
-        _showSuccessDialog(txHash);
+        _showSuccessDialog(txHash, confirmed: false);
       }
     } catch (e) {
       if (mounted) {
@@ -796,25 +842,26 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       }
     } finally {
       if (mounted) {
-        setState(() => _isSwapping = false);
+        setState(() {
+          _isSwapping = false;
+          // ยอด/allowance ก่อนแลกใช้ต่อไม่ได้ — โหลดใหม่พลาดต้องเป็น "ไม่รู้" ไม่ใช่ค่าเก่า
+          _balanceFor = null;
+          _allowance = BigInt.zero;
+        });
         _loadBalance(); // Refresh balance after swap
       }
     }
   }
 
   /// [quote]/[slippage] = ชุดที่ _executeSwap ถ่ายไว้และจะใช้คิด amountOutMin จริง
-  Future<bool?> _showConfirmDialog(String amountStr, BigInt amountIn, BigInt quote, double slippage) {
-    if (_isObsidian) return _obsConfirm(amountStr, amountIn, quote, slippage);
+  Future<bool?> _showConfirmDialog(String amountStr, SwapQuote quote, double slippage) {
+    if (_isObsidian) return _obsConfirm(amountStr, quote, slippage);
     final l = context.read<LocaleProvider>();
-    final outFormatted = SwapService.formatAmount(quote, _tokenOut!.decimals);
+    final outFormatted = SwapService.formatAmount(quote.amountOut, _tokenOut!.decimals);
     final minOut = SwapService.formatAmount(
-      SwapService.applySlippage(quote, slippage),
+      SwapService.applySlippage(quote.amountOut, slippage),
       _tokenOut!.decimals,
     );
-
-    // Platform fee calculation
-    final feeAmount = _swapFee.calculateFee(amountIn);
-    final feeFormatted = SwapService.formatAmount(feeAmount, _tokenIn!.decimals);
 
     return showDialog<bool>(
       context: context,
@@ -832,12 +879,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
             _confirmRow(l.t('swap.toEstimated'), '${outFormatted.toStringAsFixed(6)} ${_tokenOut!.symbol}'),
             _confirmRow(l.t('swap.minReceived'), '${minOut.toStringAsFixed(6)} ${_tokenOut!.symbol}'),
             _confirmRow(l.t('swap.slippage'), '${slippage % 1 == 0 ? slippage.toInt() : slippage}%'),
-            if (_swapFee.feePercent > 0) ...[
-              const Divider(color: AppTheme.textMuted, height: 16),
-              _confirmRow(l.t('swap.platformFee'), '${feeFormatted.toStringAsFixed(6)} ${_tokenIn!.symbol} (${_swapFee.feePercent}%)'),
-              if (_swapFee.feeWallet.isNotEmpty)
-                _confirmRow(l.t('swap.feeWallet'), FeeService.shortWallet(_swapFee.feeWallet)),
-            ],
+            _confirmRow(l.t('swap.tpix.priceImpact'), _impactText(quote.impactBps, l)),
+            _confirmRow(l.t('swap.tpix.route'), _routeText(_tokenIn!.symbol, quote.viaSymbol, _tokenOut!.symbol)),
             _confirmRow(l.t('swap.network'), _chain.name),
           ],
         ),
@@ -874,9 +917,10 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     );
   }
 
-  void _showSuccessDialog(String txHash) {
+  /// [confirmed] false = ส่งแล้วแต่เชนยังไม่ยืนยันในเวลาที่รอ — ห้ามขึ้นว่าสำเร็จ (ยังล้มได้)
+  void _showSuccessDialog(String txHash, {required bool confirmed}) {
     if (_isObsidian) {
-      _obsSuccess(txHash);
+      _obsSuccess(txHash, confirmed: confirmed);
       return;
     }
     final l = context.read<LocaleProvider>();
@@ -891,16 +935,25 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TpixRadius.lg)),
         title: Row(
           children: [
-            const Icon(Icons.check_circle, color: AppTheme.success, size: 28),
+            Icon(
+              confirmed ? Icons.check_circle : Icons.schedule_rounded,
+              color: confirmed ? AppTheme.success : AppTheme.accent,
+              size: 28,
+            ),
             const SizedBox(width: TpixGap.sm),
-            Flexible(child: Text(l.t('swap.success'), style: const TextStyle(color: AppTheme.success))),
+            Flexible(
+              child: Text(
+                l.t(confirmed ? 'swap.success' : 'swap.pending'),
+                style: TextStyle(color: confirmed ? AppTheme.success : AppTheme.accent),
+              ),
+            ),
           ],
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(l.t('swap.successDesc'), style: const TextStyle(color: AppTheme.textSecondary)),
+            Text(l.t(confirmed ? 'swap.successDesc' : 'swap.pendingDesc'), style: const TextStyle(color: AppTheme.textSecondary)),
             const SizedBox(height: TpixGap.md),
             // TX Hash row
             Container(
@@ -971,7 +1024,7 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
                         const SizedBox(height: TpixGap.lg),
                         _buildSlippageSelector(),
                         const SizedBox(height: TpixGap.lg),
-                        if (_isTpix) _buildTpixQuoteInfo(l) else if (_quoteAmount != null) _buildRateInfo(),
+                        if (_isTpix) _buildTpixQuoteInfo(l) else _buildRateInfo(),
                         const SizedBox(height: TpixGap.xxl),
                         if (_isTpix) _buildTpixSwapButton(l) else _buildSwapButton(l),
                       ],
@@ -1400,11 +1453,19 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
   }
 
   Widget _buildRateInfo() {
-    if (_tokenIn == null || _tokenOut == null || _quoteAmount == null) {
-      return const SizedBox.shrink();
-    }
-
     final l = context.read<LocaleProvider>();
+    final notice = _classicNotice(l);
+    final noticeText = notice == null
+        ? null
+        : Text(
+            notice,
+            key: const ValueKey('swap-quote-notice'),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, color: AppColors.of(context).brandDanger),
+          );
+    final quote = _quote;
+    if (_tokenIn == null || _tokenOut == null || quote == null) return noticeText ?? const SizedBox.shrink();
+
     final amountStr = _amountController.text.trim();
     if (amountStr.isEmpty) return const SizedBox.shrink();
 
@@ -1420,10 +1481,8 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       _tokenOut!.decimals,
     );
 
-    // Platform fee
-    final feeAmount = _swapFee.calculateFee(amountIn);
-    final feeFormatted = SwapService.formatAmount(feeAmount, _tokenIn!.decimals);
-
+    final bps = quote.impactBps;
+    final colors = AppColors.of(context);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1436,29 +1495,15 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
           _infoRow(l.t('swap.rate'), '1 ${_tokenIn!.symbol} = ${rate.toStringAsFixed(6)} ${_tokenOut!.symbol}'),
           _infoRow(l.t('swap.minReceived'), '${minReceived.toStringAsFixed(6)} ${_tokenOut!.symbol}'),
           _infoRow(l.t('swap.slippage'), '${_slippagePercent % 1 == 0 ? _slippagePercent.toInt() : _slippagePercent}%'),
-          if (_swapFee.feePercent > 0)
-            _infoRow(l.t('swap.platformFee'), '${feeFormatted.toStringAsFixed(6)} ${_tokenIn!.symbol} (${_swapFee.feePercent}%)'),
-          if (_swapFee.feeWallet.isNotEmpty)
-            _infoRow(l.t('swap.feeWallet'), FeeService.shortWallet(_swapFee.feeWallet)),
-          _infoRow(l.t('swap.network'), _chain.name),
-          // Fee source badge
-          const SizedBox(height: TpixGap.sm),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              if (_loadingFeeConfig)
-                const Padding(
-                  padding: EdgeInsets.only(right: 4),
-                  child: SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1, color: AppTheme.textMuted)),
-                ),
-              Icon(Icons.verified_rounded, color: AppTheme.primary.withValues(alpha: 0.5), size: 12),
-              const SizedBox(width: TpixGap.xs),
-              Text(
-                'TPIX.ONLINE',
-                style: TextStyle(fontSize: 10, color: AppTheme.primary.withValues(alpha: 0.5), fontWeight: FontWeight.w600),
-              ),
-            ],
+          _infoRow(
+            l.t('swap.tpix.priceImpact'),
+            _impactText(bps, l),
+            valueColor: !quote.sendable ? colors.brandDanger : (bps! >= 300 ? colors.brandWarm : null),
+            valueKey: const ValueKey('swap-impact'),
           ),
+          _infoRow(l.t('swap.tpix.route'), _routeText(_tokenIn!.symbol, quote.viaSymbol, _tokenOut!.symbol)),
+          _infoRow(l.t('swap.network'), _chain.name),
+          if (noticeText != null) ...[const SizedBox(height: TpixGap.sm), noticeText],
         ],
       ),
     );
@@ -1605,14 +1650,14 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
           _infoRow(l.t('swap.minReceived'), minText),
           _infoRow(
             l.t('swap.tpix.priceImpact'),
-            _impactText(q, l),
+            _impactText(q.impactBps, l),
             valueColor: impactColor,
             valueKey: const ValueKey('tpix-impact'),
           ),
           _infoRow(l.t('swap.slippage'), _slippageText),
           _infoRow(l.t('swap.tpix.poolFee'), l.t('swap.tpix.poolFeeValue')),
           _infoRow(l.t('swap.tpix.gasFee'), l.t('swap.tpix.gasFeeValue')),
-          _infoRow(l.t('swap.tpix.route'), _routeText(q)),
+          _infoRow(l.t('swap.tpix.route'), _routeText(q.from.symbol, q.viaSymbol, q.to.symbol)),
           _infoRow(l.t('swap.network'), ChainConfig.tpix.name),
           if (maxIn != null && maxIn > BigInt.zero) ...[
             const SizedBox(height: TpixGap.sm),
@@ -1709,8 +1754,9 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
     final balanceKnown = _balanceKnown;
     final hasSufficientBalance = !balanceKnown || (amountIn <= _balanceIn && amountIn > BigInt.zero);
     // ยอด/allowance ของเหรียญที่เพิ่งเลือกยังโหลดไม่เสร็จ = ยังเชื่อค่าไม่ได้ (กันแลกเกินยอด/อนุมัติซ้ำเสียค่าแก๊ส)
+    final block = _classicBlock(l);
     final canSwap =
-        hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
+        block == null && hasAmount && hasQuote && hasSufficientBalance && balanceKnown && !_busy && !_isQuoting && !_loadingBalance;
 
     String buttonText;
     Color buttonColor;
@@ -1724,10 +1770,14 @@ class _SwapScreenState extends State<SwapScreen> with SingleTickerProviderStateM
       buttonText = l.t('swap.insufficient');
       buttonColor = AppTheme.danger;
       onTap = null;
+    } else if (block != null) {
+      buttonText = block.text;
+      onTap = block.onTap;
+      buttonColor = onTap == null ? AppTheme.danger : AppTheme.accent;
     } else if (_needsApproval) {
       buttonText = _isApproving ? l.t('swap.approving') : '${l.t('swap.approve')} ${_tokenIn!.symbol}';
       buttonColor = AppTheme.accent;
-      onTap = _busy || _loadingBalance || !balanceKnown ? null : _approve;
+      onTap = _busy || _loadingBalance || !balanceKnown || !hasQuote ? null : _approve;
     } else {
       buttonText = _isSwapping ? l.t('swap.swapping') : l.t('swap.button');
       buttonColor = AppTheme.primary;

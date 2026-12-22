@@ -698,8 +698,17 @@ class WalletProvider extends ChangeNotifier {
       );
 
   /// Check transaction status on any EVM chain
+  /// รู้ผลแล้ว → อัปเดตแถวในประวัติด้วย (ธุรกรรมที่หน้าจออื่นรอผลเองไม่ผ่าน [_startTxPolling])
   Future<String?> checkEvmTxStatus(String rpcUrl, String txHash) async {
-    return _walletService.checkEvmTxStatus(rpcUrl, txHash);
+    final status = await _walletService.checkEvmTxStatus(rpcUrl, txHash);
+    if (status != null) {
+      // เขียนประวัติเบื้องหลัง — ช้า/ล้มต้องไม่กระทบผลของธุรกรรม
+      unawaited(_afterBroadcast(() async {
+        await _walletService.updateTxStatus(txHash, status);
+        if (!_disposed) await loadTxHistory();
+      }));
+    }
+    return status;
   }
 
   /// Sign a personal message (EIP-191) for wallet verification
@@ -875,10 +884,17 @@ class WalletProvider extends ChangeNotifier {
     _isScanning = true;
     notifyListeners();
 
-    try {
-      await _walletService.syncHistory(blockCount: blockCount);
-      await loadTxHistory();
-    } catch (_) {}
+    // explorer เห็นแค่เชน TPIX — แถวที่ยังรอ (สวอป/โอนบน BSC/Polygon/ETH) ต้องถามใบเสร็จจากเชนเอง
+    await Future.wait([
+      _afterBroadcast(() async {
+        if (await _walletService.resolvePendingTxs()) await loadTxHistory();
+      }),
+      _afterBroadcast(() async {
+        await _walletService.syncHistory(blockCount: blockCount);
+        await loadTxHistory();
+      }),
+    ]);
+    if (_disposed) return;
 
     _isScanning = false;
     notifyListeners();

@@ -19,8 +19,10 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tpix_wallet/core/locale_provider.dart';
 import 'package:tpix_wallet/core/themes/theme_bundle.dart';
+import 'package:tpix_wallet/models/chain_config.dart';
 import 'package:tpix_wallet/providers/wallet_provider.dart';
 import 'package:tpix_wallet/screens/swap_screen.dart';
+import 'package:tpix_wallet/services/rpc_client.dart';
 import 'package:tpix_wallet/widgets/obsidian/obsidian.dart';
 
 import 'support/test_theme.dart';
@@ -44,8 +46,15 @@ class _FakeBsc {
           case 'eth_call':
             final data = ((body['params'] as List).first as Map)['data'] as String;
             if (data.startsWith('0xd06ca61f')) {
-              quotes++;
               final amountIn = BigInt.parse(data.substring(10, 74), radix: 16);
+              // มีแค่พูลคู่ตรง — เส้นทางผ่านเหรียญคั่นกลาง revert
+              if (BigInt.parse(data.substring(138, 202), radix: 16) != BigInt.two) {
+                return http.Response(
+                    jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'error': {'code': 3, 'message': 'execution reverted'}}),
+                    200);
+              }
+              // ก้อนจิ๋วที่ใช้วัดราคากลาง ไม่นับเป็นการขอราคาของผู้ใช้
+              if (amountIn >= _e18 ~/ BigInt.from(100)) quotes++;
               final out = amountIn * BigInt.from(5850 + quotes) ~/ BigInt.from(10);
               result = '0x${_w(BigInt.from(32))}${_w(BigInt.two)}${_w(amountIn)}${_w(out)}';
             } else {
@@ -91,7 +100,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     bsc = _FakeBsc();
+    RpcClient.overrideForChain(56, RpcClient([ChainConfig.bsc.rpcUrl], httpClient: bsc.client()));
   });
+
+  tearDown(() => RpcClient.overrideForChain(56, null));
 
   Future<WalletProvider> unlockedWallet() async {
     final wallet = _BscWallet();
